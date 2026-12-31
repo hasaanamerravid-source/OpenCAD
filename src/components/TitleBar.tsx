@@ -1,0 +1,202 @@
+import { createSignal, For, onCleanup, onMount } from "solid-js";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { cad } from "../stores/cadStore";
+import { isTauri } from "../lib/api";
+import { Icon, type IconName } from "./Icons";
+import { BrandMark } from "./BrandMark";
+import { IconButton } from "./controls";
+
+interface MenuItem {
+  label?: string;
+  shortcut?: string;
+  icon?: IconName;
+  action?: () => void;
+  separator?: boolean;
+  checked?: boolean;
+  disabled?: boolean;
+}
+
+interface MenuDefinition {
+  id: string;
+  label: string;
+  items: MenuItem[];
+}
+
+export function TitleBar() {
+  const [openMenu, setOpenMenu] = createSignal<string | null>(null);
+  let rootRef: HTMLElement | undefined;
+
+  onMount(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      if (rootRef && !rootRef.contains(event.target as Node)) setOpenMenu(null);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpenMenu(null);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    onCleanup(() => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    });
+  });
+
+  function run(item: MenuItem): void {
+    if (item.disabled || !item.action) return;
+    item.action();
+    setOpenMenu(null);
+  }
+
+  const menus = (): MenuDefinition[] => [
+    {
+      id: "file",
+      label: "File",
+      items: [
+        { label: "New drawing", shortcut: "Ctrl+N", icon: "new", action: () => void cad.newDrawing() },
+        { label: "Open…", shortcut: "Ctrl+O", icon: "open", action: () => void cad.openDrawing() },
+        { label: "Save", shortcut: "Ctrl+S", icon: "save", action: () => void cad.saveDrawing(false) },
+        { label: "Save as…", shortcut: "Ctrl+Shift+S", icon: "saveAs", action: () => void cad.saveDrawing(true) },
+        { separator: true },
+        { label: "Export DXF", icon: "dxf", action: () => void cad.exportDrawing("dxf") },
+        { label: "Export SVG", icon: "svg", action: () => void cad.exportDrawing("svg") },
+        { separator: true },
+        {
+          label: "Close window",
+          action: () => {
+            if (isTauri) void getCurrentWindow().close();
+            else window.close();
+          },
+        },
+      ],
+    },
+    {
+      id: "edit",
+      label: "Edit",
+      items: [
+        { label: "Undo", shortcut: "Ctrl+Z", icon: "undo", action: cad.undo },
+        { label: "Redo", shortcut: "Ctrl+Y", icon: "redo", action: cad.redo },
+        { separator: true },
+        { label: "Select all", shortcut: "Ctrl+A", icon: "select", action: cad.selectAll },
+        { label: "Duplicate", shortcut: "Ctrl+D", icon: "copy", action: () => cad.duplicateSelection() },
+        { label: "Delete", shortcut: "Del", icon: "trash", action: cad.deleteSelection },
+      ],
+    },
+    {
+      id: "draw",
+      label: "Draw",
+      items: [
+        { label: "Line", shortcut: "L", icon: "line", action: () => cad.setTool("line") },
+        { label: "Polyline", shortcut: "P", icon: "polyline", action: () => cad.setTool("polyline") },
+        { label: "Rectangle", shortcut: "R", icon: "rectangle", action: () => cad.setTool("rectangle") },
+        { label: "Circle", shortcut: "C", icon: "circle", action: () => cad.setTool("circle") },
+        { label: "Arc", shortcut: "A", icon: "arc", action: () => cad.setTool("arc") },
+        { label: "Text", shortcut: "T", icon: "text", action: () => cad.setTool("text") },
+        { separator: true },
+        { label: "Erase", shortcut: "E", icon: "erase", action: () => cad.setTool("erase") },
+      ],
+    },
+    {
+      id: "view",
+      label: "View",
+      items: [
+        { label: "Zoom in", shortcut: "+", icon: "zoomIn", action: () => cad.zoomIn() },
+        { label: "Zoom out", shortcut: "-", icon: "zoomOut", action: () => cad.zoomOut() },
+        { label: "Zoom extents", shortcut: "F", icon: "fit", action: () => cad.zoomFit() },
+        { separator: true },
+        { label: "Grid", shortcut: "F7", icon: "grid", checked: cad.doc().settings.gridEnabled, action: () => cad.toggleSetting("gridEnabled") },
+        { label: "Snap", shortcut: "F9", icon: "snap", checked: cad.doc().settings.snapEnabled, action: () => cad.toggleSetting("snapEnabled") },
+        { label: "Object snap", shortcut: "F3", icon: "osnap", checked: cad.doc().settings.objectSnapEnabled, action: () => cad.toggleSetting("objectSnapEnabled") },
+        { label: "Ortho", shortcut: "F8", icon: "ortho", checked: cad.doc().settings.orthoEnabled, action: () => cad.toggleSetting("orthoEnabled") },
+        { separator: true },
+        { label: "Layers panel", checked: cad.leftPanelOpen(), action: () => cad.setLeftPanelOpen(!cad.leftPanelOpen()) },
+        { label: "Properties panel", checked: cad.rightPanelOpen(), action: () => cad.setRightPanelOpen(!cad.rightPanelOpen()) },
+      ],
+    },
+    {
+      id: "help",
+      label: "Help",
+      items: [
+        { label: "Command reference", shortcut: "F1", icon: "help", action: () => cad.setShowHelp(true) },
+        { label: "Keyboard shortcuts", icon: "command", action: () => cad.setShowHelp(true) },
+        { separator: true },
+        {
+          label: "About OpenCAD",
+          icon: "info",
+          action: () => {
+            cad.pushMessage("OpenCAD 0.1.0 · Tauri + SolidJS + Rust · MIT License", "success");
+            cad.setShowHelp(true);
+          },
+        },
+      ],
+    },
+  ];
+
+  return (
+    <header class="title-bar" ref={rootRef}>
+      <div class="brand">
+        <BrandMark size={29} class="brand-mark-svg" />
+        <div class="brand-text">
+          <strong>OpenCAD</strong>
+          <span>Professional Open CAD</span>
+        </div>
+      </div>
+
+      <nav class="menu-bar" aria-label="Application menu">
+        <For each={menus()}>
+          {(menu) => (
+            <div class="menu-root">
+              <button
+                type="button"
+                class={`menu-trigger ${openMenu() === menu.id ? "open" : ""}`}
+                aria-expanded={openMenu() === menu.id}
+                onClick={() => setOpenMenu(openMenu() === menu.id ? null : menu.id)}
+                onPointerEnter={() => {
+                  if (openMenu() && openMenu() !== menu.id) setOpenMenu(menu.id);
+                }}
+              >
+                {menu.label}
+              </button>
+              {openMenu() === menu.id && (
+                <div class="menu-popover" role="menu">
+                  <For each={menu.items}>
+                    {(item) =>
+                      item.separator ? (
+                        <div class="menu-separator" />
+                      ) : (
+                        <button
+                          type="button"
+                          class="menu-item"
+                          role="menuitem"
+                          onClick={() => run(item)}
+                        >
+                          <span class="menu-item-icon">
+                            {item.checked !== undefined ? (
+                              <Icon name={item.checked ? "check" : "plus"} size={14} class={item.checked ? "" : "invisible"} />
+                            ) : item.icon ? (
+                              <Icon name={item.icon} size={15} />
+                            ) : null}
+                          </span>
+                          <span class="menu-item-label">{item.label}</span>
+                          {item.shortcut && <span class="menu-shortcut">{item.shortcut}</span>}
+                        </button>
+                      )
+                    }
+                  </For>
+                </div>
+              )}
+            </div>
+          )}
+        </For>
+      </nav>
+
+      <div class="title-actions">
+        <div class="document-title" title={cad.filePath() ?? cad.doc().name}>
+          <span class="document-name">{cad.doc().name}</span>
+          <span class={`dirty-mark ${cad.dirty() ? "visible" : ""}`}>●</span>
+        </div>
+        <IconButton name="save" label="Save (Ctrl+S)" onClick={() => void cad.saveDrawing(false)} />
+        <IconButton name="help" label="Help (F1)" onClick={() => cad.setShowHelp(true)} />
+      </div>
+    </header>
+  );
+}

@@ -1,0 +1,23 @@
+# Dependencies and build output
+node_modules
+dist
+dist-ssr
+coverage
+
+# Tauri / Rust
+src-tauri/target
+src-tauri/gen
+app-icon.png
+
+# Local environment and editor files
+.env
+.env.*
+!.env.example
+.DS_Store
+*.log
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# OpenCAD local files
+*.ocad.backup.json

@@ -1,0 +1,805 @@
+import { createEffect, createSignal, onCleanup, onMount, Show } from "solid-js";
+import { cad } from "../stores/cadStore";
+import {
+  arcFromThreePoints,
+  arcSamplePoints,
+  boundsFromPoints,
+  boundsIntersect,
+  distance,
+  entityBounds,
+  hitTestEntity,
+} from "../lib/geometry";
+import { screenToWorld, worldToScreen, type Size } from "../lib/viewport";
+import type { Entity, Point, Viewport } from "../types/cad";
+import { Icon } from "./Icons";
+
+type DragState =
+  | { kind: "pan"; pointerId: number }
+  | {
+      kind: "marquee";
+      pointerId: number;
+      startWorld: Point;
+      currentWorld: Point;
+      additive: boolean;
+      moved: boolean;
+    }
+  | {
+      kind: "move";
+      pointerId: number;
+      startWorld: Point;
+      currentWorld: Point;
+      ids: string[];
+      moved: boolean;
+    };
+
+const TAU = Math.PI * 2;
+
+function traceEntityPath(
+  ctx: CanvasRenderingContext2D,
+  entity: Entity,
+  project: (point: Point) => Point,
+): void {
+  ctx.beginPath();
+  switch (entity.type) {
+    case "line": {
+      const a = project(entity.start);
+      const b = project(entity.end);
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      break;
+    }
+    case "polyline": {
+      if (!entity.points.length) return;
+      const first = project(entity.points[0]);
+      ctx.moveTo(first.x, first.y);
+      for (let i = 1; i < entity.points.length; i++) {
+        const p = project(entity.points[i]);
+        ctx.lineTo(p.x, p.y);
+      }
+      if (entity.closed) ctx.closePath();
+      break;
+    }
+    case "circle": {
+      const c = project(entity.center);
+      ctx.arc(c.x, c.y, Math.max(0.4, entity.radius * 1), 0, TAU);
+      // Radius is converted by the caller's projector scale wrapper below.
+      break;
+    }
+    case "arc": {
+      const points = arcSamplePoints(entity, 72);
+      if (!points.length) return;
+      const first = project(points[0]);
+      ctx.moveTo(first.x, first.y);
+      for (let i = 1; i < points.length; i++) {
+        const p = project(points[i]);
+        ctx.lineTo(p.x, p.y);
+      }
+      break;
+    }
+    case "text":
+      break;
+  }
+}
+
+function drawEntityShape(
+  ctx: CanvasRenderingContext2D,
+  entity: Entity,
+  viewport: Viewport,
+  size: Size,
+  layerColor: string,
+  selected: boolean,
+  hovered: boolean,
+  offset: Point = { x: 0, y: 0 },
+): void {
+  const project = (point: Point): Point =>
+    worldToScreen({ x: point.x + offset.x, y: point.y + offset.y }, viewport, size);
+
+  ctx.save();
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  const color = selected ? "#7db8ff" : hovered ? "#b7d2ef" : layerColor;
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = selected ? 2.1 : hovered ? 1.8 : 1.45;
+
+  if (entity.type === "circle") {
+    const c = project(entity.center);
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, Math.max(0.5, entity.radius * viewport.scale), 0, TAU);
+    ctx.stroke();
+  } else if (entity.type === "text") {
+    const p = project(entity.position);
+    const fontSize = Math.max(7, entity.height * viewport.scale);
+    ctx.font = `500 ${fontSize}px "Segoe UI", "Inter", system-ui, sans-serif`;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "alphabetic";
+    ctx.translate(p.x, p.y);
+    ctx.rotate(-entity.rotation);
+    ctx.fillText(entity.content || " ", 0, 0);
+  } else {
+    traceEntityPath(ctx, entity, project);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function entityHandlePoints(entity: Entity): Point[] {
+  switch (entity.type) {
+    case "line":
+      return [entity.start, entity.end];
+    case "polyline":
+      return entity.points;
+    case "circle": {
+      const points = [entity.center];
+      for (let i = 0; i < 4; i++) {
+        const a = (i * Math.PI) / 2;
+        points.push({
+          x: entity.center.x + Math.cos(a) * entity.radius,
+          y: entity.center.y + Math.sin(a) * entity.radius,
+        });
+      }
+      return points;
+    }
+    case "arc": {
+      const endAngle = entity.startAngle + entity.sweepAngle;
+      return [
+        entity.center,
+        {
+          x: entity.center.x + Math.cos(entity.startAngle) * entity.radius,
+          y: entity.center.y + Math.sin(entity.startAngle) * entity.radius,
+        },
+        {
+          x: entity.center.x + Math.cos(endAngle) * entity.radius,
+          y: entity.center.y + Math.sin(endAngle) * entity.radius,
+        },
+      ];
+    }
+    case "text":
+      return [entity.position];
+  }
+}
+
+function drawHandles(
+  ctx: CanvasRenderingContext2D,
+  entity: Entity,
+  viewport: Viewport,
+  size: Size,
+  offset: Point = { x: 0, y: 0 },
+): void {
+  const points = entityHandlePoints(entity);
+  ctx.save();
+  ctx.lineWidth = 1.2;
+  ctx.strokeStyle = "#8fc1ff";
+  ctx.fillStyle = "#202327";
+  for (const world of points) {
+    const p = worldToScreen({ x: world.x + offset.x, y: world.y + offset.y }, viewport, size);
+    ctx.beginPath();
+    ctx.rect(p.x - 3.5, p.y - 3.5, 7, 7);
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawGrid(
+  ctx: CanvasRenderingContext2D,
+  viewport: Viewport,
+  size: Size,
+  spacing: number,
+): void {
+  if (size.width <= 0 || size.height <= 0) return;
+  let step = Math.max(spacing, 1e-6);
+  while (step * viewport.scale < 26) step *= 10;
+  while (step * viewport.scale > 220) step /= 10;
+
+  const topLeft = screenToWorld({ x: 0, y: 0 }, viewport, size);
+  const bottomRight = screenToWorld({ x: size.width, y: size.height }, viewport, size);
+  const minX = Math.min(topLeft.x, bottomRight.x);
+  const maxX = Math.max(topLeft.x, bottomRight.x);
+  const minY = Math.min(topLeft.y, bottomRight.y);
+  const maxY = Math.max(topLeft.y, bottomRight.y);
+
+  const startX = Math.floor(minX / step);
+  const endX = Math.ceil(maxX / step);
+  const startY = Math.floor(minY / step);
+  const endY = Math.ceil(maxY / step);
+
+  ctx.save();
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = "rgba(154, 164, 176, 0.14)";
+  ctx.beginPath();
+  for (let i = startX; i <= endX; i++) {
+    const x = i * step;
+    const s = worldToScreen({ x, y: 0 }, viewport, size);
+    ctx.moveTo(Math.round(s.x) + 0.5, 0);
+    ctx.lineTo(Math.round(s.x) + 0.5, size.height);
+  }
+  for (let i = startY; i <= endY; i++) {
+    const y = i * step;
+    const s = worldToScreen({ x: 0, y }, viewport, size);
+    ctx.moveTo(0, Math.round(s.y) + 0.5);
+    ctx.lineTo(size.width, Math.round(s.y) + 0.5);
+  }
+  ctx.stroke();
+
+  const origin = worldToScreen({ x: 0, y: 0 }, viewport, size);
+  if (origin.x >= 0 && origin.x <= size.width) {
+    ctx.strokeStyle = "rgba(174, 184, 196, 0.28)";
+    ctx.beginPath();
+    ctx.moveTo(Math.round(origin.x) + 0.5, 0);
+    ctx.lineTo(Math.round(origin.x) + 0.5, size.height);
+    ctx.stroke();
+  }
+  if (origin.y >= 0 && origin.y <= size.height) {
+    ctx.strokeStyle = "rgba(174, 184, 196, 0.28)";
+    ctx.beginPath();
+    ctx.moveTo(0, Math.round(origin.y) + 0.5);
+    ctx.lineTo(size.width, Math.round(origin.y) + 0.5);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawDraft(
+  ctx: CanvasRenderingContext2D,
+  viewport: Viewport,
+  size: Size,
+): void {
+  const draftState = cad.draft();
+  if (!draftState) return;
+  const cursor = draftState.cursor;
+  const project = (p: Point) => worldToScreen(p, viewport, size);
+
+  ctx.save();
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.strokeStyle = "#6aa9e9";
+  ctx.fillStyle = "#6aa9e9";
+  ctx.lineWidth = 1.7;
+  ctx.setLineDash([8, 6]);
+
+  if (draftState.tool === "line" && draftState.points[0]) {
+    const a = project(draftState.points[0]);
+    const b = project(cursor);
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+  }
+
+  if (draftState.tool === "polyline") {
+    ctx.beginPath();
+    draftState.points.forEach((point, index) => {
+      const p = project(point);
+      if (index === 0) ctx.moveTo(p.x, p.y);
+      else ctx.lineTo(p.x, p.y);
+    });
+    const c = project(cursor);
+    if (draftState.points.length) ctx.lineTo(c.x, c.y);
+    ctx.stroke();
+  }
+
+  if (draftState.tool === "rectangle" && draftState.points[0]) {
+    const first = draftState.points[0];
+    const x1 = Math.min(first.x, cursor.x);
+    const x2 = Math.max(first.x, cursor.x);
+    const y1 = Math.min(first.y, cursor.y);
+    const y2 = Math.max(first.y, cursor.y);
+    const corners = [
+      project({ x: x1, y: y1 }),
+      project({ x: x2, y: y1 }),
+      project({ x: x2, y: y2 }),
+      project({ x: x1, y: y2 }),
+    ];
+    ctx.beginPath();
+    corners.forEach((p, index) => (index === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+    ctx.closePath();
+    ctx.stroke();
+  }
+
+  if (draftState.tool === "circle" && draftState.points[0]) {
+    const center = draftState.points[0];
+    const c = project(center);
+    const radius = distance(center, cursor) * viewport.scale;
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, Math.max(1, radius), 0, TAU);
+    ctx.stroke();
+  }
+
+  if (draftState.tool === "arc" && draftState.points[0]) {
+    if (draftState.points.length === 1) {
+      const a = project(draftState.points[0]);
+      const b = project(cursor);
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+    } else if (draftState.points[1]) {
+      const arc = arcFromThreePoints(draftState.points[0], draftState.points[1], cursor);
+      if (arc) {
+        const points = arcSamplePoints(
+          {
+            id: "preview",
+            type: "arc",
+            layerId: "preview",
+            center: arc.center,
+            radius: arc.radius,
+            startAngle: arc.startAngle,
+            sweepAngle: arc.sweepAngle,
+          },
+          72,
+        );
+        ctx.beginPath();
+        points.forEach((point, index) => {
+          const p = project(point);
+          if (index === 0) ctx.moveTo(p.x, p.y);
+          else ctx.lineTo(p.x, p.y);
+        });
+        ctx.stroke();
+      }
+    }
+  }
+
+  ctx.setLineDash([]);
+  for (const point of draftState.points) {
+    const p = project(point);
+    ctx.beginPath();
+    ctx.rect(p.x - 4, p.y - 4, 8, 8);
+    ctx.fillStyle = "#202327";
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawSnapMarker(
+  ctx: CanvasRenderingContext2D,
+  viewport: Viewport,
+  size: Size,
+): void {
+  const snap = cad.snapResult();
+  if (!snap || snap.kind === "none") return;
+  const p = worldToScreen(snap.point, viewport, size);
+  ctx.save();
+  ctx.strokeStyle = "#d6b25e";
+  ctx.fillStyle = "rgba(214, 178, 94, 0.14)";
+  ctx.lineWidth = 1.5;
+  const r = 7;
+  ctx.beginPath();
+  if (snap.kind === "endpoint") {
+    ctx.rect(p.x - r, p.y - r, r * 2, r * 2);
+  } else if (snap.kind === "midpoint") {
+    ctx.moveTo(p.x, p.y - r);
+    ctx.lineTo(p.x + r, p.y + r);
+    ctx.lineTo(p.x - r, p.y + r);
+    ctx.closePath();
+  } else if (snap.kind === "center") {
+    ctx.arc(p.x, p.y, r, 0, TAU);
+  } else {
+    ctx.moveTo(p.x - r, p.y);
+    ctx.lineTo(p.x + r, p.y);
+    ctx.moveTo(p.x, p.y - r);
+    ctx.lineTo(p.x, p.y + r);
+  }
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+}
+
+export function Canvas2D() {
+  let canvasRef: HTMLCanvasElement | undefined;
+  let containerRef: HTMLDivElement | undefined;
+  let resizeObserver: ResizeObserver | undefined;
+  let wheelListener: ((event: WheelEvent) => void) | undefined;
+  let keyDownListener: ((event: KeyboardEvent) => void) | undefined;
+  let keyUpListener: ((event: KeyboardEvent) => void) | undefined;
+  let spacePressed = false;
+
+  const [drag, setDrag] = createSignal<DragState | null>(null);
+  const [hoverId, setHoverId] = createSignal<string | null>(null);
+  const [pointerInside, setPointerInside] = createSignal(false);
+  const [resizeTick, setResizeTick] = createSignal(0);
+
+  function canvasPoint(event: PointerEvent | WheelEvent): Point {
+    const rect = canvasRef!.getBoundingClientRect();
+    return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+  }
+
+  function worldPoint(event: PointerEvent | WheelEvent): Point {
+    return screenToWorld(canvasPoint(event), cad.viewport(), cad.canvasSize());
+  }
+
+  function entityAt(world: Point): string | null {
+    const tolerance = 9 / Math.max(cad.viewport().scale, 0.0001);
+    const document = cad.doc();
+    for (let i = document.entities.length - 1; i >= 0; i--) {
+      const entity = document.entities[i];
+      const layer = document.layers.find((candidate) => candidate.id === entity.layerId);
+      if (!layer?.visible) continue;
+      if (hitTestEntity(entity, world, tolerance)) return entity.id;
+    }
+    return null;
+  }
+
+  function draw(): void {
+    const canvas = canvasRef;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const size = cad.canvasSize();
+    if (size.width <= 1 || size.height <= 1) return;
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const viewport = cad.viewport();
+    const document = cad.doc();
+    const selected = new Set(cad.selectedIds());
+    const currentDrag = drag();
+
+    ctx.fillStyle = "#181a1d";
+    ctx.fillRect(0, 0, size.width, size.height);
+
+    drawGrid(ctx, viewport, size, document.settings.gridSpacing);
+
+    const layerMap = new Map(document.layers.map((layer) => [layer.id, layer]));
+    const moveDrag = currentDrag?.kind === "move" ? currentDrag : null;
+    const moveOffset = moveDrag
+      ? {
+          x: moveDrag.currentWorld.x - moveDrag.startWorld.x,
+          y: moveDrag.currentWorld.y - moveDrag.startWorld.y,
+        }
+      : { x: 0, y: 0 };
+
+    for (const entity of document.entities) {
+      const layer = layerMap.get(entity.layerId);
+      if (!layer?.visible) continue;
+      const isSelected = selected.has(entity.id);
+      const isHovered = hoverId() === entity.id;
+      const isMoving = moveDrag?.ids.includes(entity.id) && moveDrag.moved;
+      drawEntityShape(
+        ctx,
+        entity,
+        viewport,
+        size,
+        entity.color || layer.color,
+        isSelected,
+        isHovered,
+        isMoving ? moveOffset : undefined,
+      );
+      if (isSelected) {
+        drawHandles(ctx, entity, viewport, size, isMoving ? moveOffset : undefined);
+      }
+    }
+
+    drawDraft(ctx, viewport, size);
+    drawSnapMarker(ctx, viewport, size);
+
+    if (pointerInside() && cad.cursorWorld() && currentDrag?.kind !== "pan") {
+      const cursor = worldToScreen(cad.cursorWorld()!, viewport, size);
+      ctx.save();
+      ctx.strokeStyle = "rgba(210, 220, 230, 0.24)";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 7]);
+      ctx.beginPath();
+      ctx.moveTo(0, cursor.y);
+      ctx.lineTo(size.width, cursor.y);
+      ctx.moveTo(cursor.x, 0);
+      ctx.lineTo(cursor.x, size.height);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.strokeStyle = "rgba(210, 220, 230, 0.55)";
+      ctx.beginPath();
+      ctx.arc(cursor.x, cursor.y, 9, 0, TAU);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    if (currentDrag?.kind === "marquee") {
+      const a = worldToScreen(currentDrag.startWorld, viewport, size);
+      const b = worldToScreen(currentDrag.currentWorld, viewport, size);
+      const x = Math.min(a.x, b.x);
+      const y = Math.min(a.y, b.y);
+      const w = Math.abs(b.x - a.x);
+      const h = Math.abs(b.y - a.y);
+      const windowMode = b.x >= a.x;
+      ctx.save();
+      ctx.fillStyle = windowMode ? "rgba(90, 169, 255, 0.10)" : "rgba(127, 191, 142, 0.10)";
+      ctx.strokeStyle = windowMode ? "rgba(125, 184, 255, 0.85)" : "rgba(127, 191, 142, 0.85)";
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash(windowMode ? [] : [6, 4]);
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeRect(x + 0.5, y + 0.5, w, h);
+      ctx.restore();
+    }
+  }
+
+  createEffect(() => {
+    cad.doc();
+    cad.viewport();
+    cad.selectedIds();
+    cad.draft();
+    cad.snapResult();
+    cad.cursorWorld();
+    cad.canvasSize();
+    cad.activeTool();
+    resizeTick();
+    drag();
+    hoverId();
+    pointerInside();
+    draw();
+  });
+
+  onMount(() => {
+    const canvas = canvasRef;
+    const container = containerRef;
+    if (!canvas || !container) return;
+
+    const resize = () => {
+      const rect = container.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const pixelWidth = Math.max(1, Math.round(rect.width * dpr));
+      const pixelHeight = Math.max(1, Math.round(rect.height * dpr));
+      // Assigning canvas dimensions clears the bitmap, so only do it when the
+      // backing store actually changes. The tick still requests a redraw.
+      if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+      if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
+      canvas.style.width = `${Math.max(1, rect.width)}px`;
+      canvas.style.height = `${Math.max(1, rect.height)}px`;
+      cad.setCanvasSize({ width: rect.width, height: rect.height });
+      setResizeTick((tick) => tick + 1);
+    };
+
+    resizeObserver = new ResizeObserver(resize);
+    resizeObserver.observe(container);
+    resize();
+    requestAnimationFrame(() => cad.zoomFit());
+
+    wheelListener = (event: WheelEvent) => {
+      event.preventDefault();
+      const point = canvasPoint(event);
+      const factor = Math.exp(-event.deltaY * 0.0014);
+      cad.zoomBy(factor, point);
+    };
+    canvas.addEventListener("wheel", wheelListener, { passive: false });
+
+    keyDownListener = (event: KeyboardEvent) => {
+      const target = event.target;
+      const isFormControl =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        target instanceof HTMLButtonElement;
+      if (event.code === "Space" && !isFormControl) {
+        spacePressed = true;
+        event.preventDefault();
+      }
+    };
+    keyUpListener = (event: KeyboardEvent) => {
+      if (event.code === "Space") spacePressed = false;
+    };
+    window.addEventListener("keydown", keyDownListener);
+    window.addEventListener("keyup", keyUpListener);
+  });
+
+  onCleanup(() => {
+    resizeObserver?.disconnect();
+    if (wheelListener && canvasRef) canvasRef.removeEventListener("wheel", wheelListener);
+    if (keyDownListener) window.removeEventListener("keydown", keyDownListener);
+    if (keyUpListener) window.removeEventListener("keyup", keyUpListener);
+  });
+
+  function handlePointerDown(event: PointerEvent): void {
+    const canvas = canvasRef;
+    if (!canvas) return;
+    const raw = worldPoint(event);
+
+    if (event.button === 1 || event.button === 2 || (event.button === 0 && spacePressed)) {
+      event.preventDefault();
+      canvas.setPointerCapture(event.pointerId);
+      setDrag({ kind: "pan", pointerId: event.pointerId });
+      return;
+    }
+
+    if (event.button !== 0) return;
+    const tool = cad.activeTool();
+
+    if (tool === "select") {
+      cad.updatePointer(raw);
+      const hit = entityAt(raw);
+      if (event.shiftKey && hit) {
+        cad.toggleSelection(hit);
+        return;
+      }
+      if (hit) {
+        let ids = cad.selectedIds();
+        if (!ids.includes(hit)) {
+          cad.selectOnly(hit);
+          ids = [hit];
+        }
+        canvas.setPointerCapture(event.pointerId);
+        setDrag({
+          kind: "move",
+          pointerId: event.pointerId,
+          startWorld: raw,
+          currentWorld: raw,
+          ids,
+          moved: false,
+        });
+      } else {
+        if (!event.shiftKey) cad.clearSelection();
+        canvas.setPointerCapture(event.pointerId);
+        setDrag({
+          kind: "marquee",
+          pointerId: event.pointerId,
+          startWorld: raw,
+          currentWorld: raw,
+          additive: event.shiftKey,
+          moved: false,
+        });
+      }
+      return;
+    }
+
+    if (tool === "erase") {
+      cad.updatePointer(raw);
+      const hit = entityAt(raw);
+      if (hit) cad.deleteEntitiesByIds([hit]);
+      return;
+    }
+
+    cad.submitPoint(raw);
+    try {
+      canvas.setPointerCapture(event.pointerId);
+    } catch {
+      // Pointer capture is optional for click-only tools.
+    }
+  }
+
+  function handlePointerMove(event: PointerEvent): void {
+    const raw = worldPoint(event);
+    const currentDrag = drag();
+
+    if (currentDrag?.kind === "pan") {
+      cad.panByScreen({ x: event.movementX || 0, y: event.movementY || 0 });
+      return;
+    }
+
+    if (currentDrag?.kind === "marquee") {
+      const moved =
+        currentDrag.moved ||
+        distance(raw, currentDrag.startWorld) * cad.viewport().scale > 3;
+      setDrag({ ...currentDrag, currentWorld: raw, moved });
+      return;
+    }
+
+    if (currentDrag?.kind === "move") {
+      const moved =
+        currentDrag.moved ||
+        distance(raw, currentDrag.startWorld) * cad.viewport().scale > 3;
+      setDrag({ ...currentDrag, currentWorld: raw, moved });
+      return;
+    }
+
+    cad.updatePointer(raw);
+    setHoverId(entityAt(raw));
+  }
+
+  function handlePointerUp(event: PointerEvent): void {
+    const currentDrag = drag();
+    const canvas = canvasRef;
+
+    if (currentDrag?.kind === "marquee") {
+      const viewport = cad.viewport();
+      const size = cad.canvasSize();
+      const bounds = boundsFromPoints([currentDrag.startWorld, currentDrag.currentWorld]);
+      if (bounds && currentDrag.moved) {
+        const startScreen = worldToScreen(currentDrag.startWorld, viewport, size);
+        const currentScreen = worldToScreen(currentDrag.currentWorld, viewport, size);
+        const windowMode = currentScreen.x >= startScreen.x;
+        const document = cad.doc();
+        const ids: string[] = [];
+        for (const entity of document.entities) {
+          const layer = document.layers.find((candidate) => candidate.id === entity.layerId);
+          if (!layer?.visible) continue;
+          const entityBoundsValue = entityBounds(entity);
+          if (!entityBoundsValue) continue;
+          if (windowMode) {
+            const contained =
+              entityBoundsValue.minX >= bounds.minX - 1e-7 &&
+              entityBoundsValue.maxX <= bounds.maxX + 1e-7 &&
+              entityBoundsValue.minY >= bounds.minY - 1e-7 &&
+              entityBoundsValue.maxY <= bounds.maxY + 1e-7;
+            if (contained) ids.push(entity.id);
+          } else if (boundsIntersect(entityBoundsValue, bounds)) {
+            ids.push(entity.id);
+          }
+        }
+        if (currentDrag.additive) {
+          cad.setSelection([...new Set([...cad.selectedIds(), ...ids])]);
+        } else {
+          cad.setSelection(ids);
+        }
+      } else if (!currentDrag.additive) {
+        cad.clearSelection();
+      }
+    }
+
+    if (currentDrag?.kind === "move" && currentDrag.moved) {
+      const dx = currentDrag.currentWorld.x - currentDrag.startWorld.x;
+      const dy = currentDrag.currentWorld.y - currentDrag.startWorld.y;
+      cad.moveIdsBy(currentDrag.ids, dx, dy);
+    }
+
+    if (canvas) {
+      try {
+        if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
+      } catch {
+        // Ignore release errors.
+      }
+    }
+    setDrag(null);
+  }
+
+  function handleDoubleClick(): void {
+    if (cad.activeTool() === "polyline") cad.finishPolyline(false);
+  }
+
+  return (
+    <div class="canvas-stage" ref={containerRef}>
+      <canvas
+        ref={canvasRef}
+        class="cad-canvas"
+        data-tool={cad.activeTool()}
+        data-dragging={drag()?.kind ?? "none"}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        onDblClick={handleDoubleClick}
+        onPointerEnter={() => setPointerInside(true)}
+        onPointerLeave={() => setPointerInside(false)}
+        onContextMenu={(event) => event.preventDefault()}
+      />
+
+      <Show when={cad.doc().entities.length === 0}>
+        <div class="canvas-empty" data-pointer-events="none">
+          <div class="empty-card">
+            <div class="empty-icon">
+              <Icon name="cube" size={30} />
+            </div>
+            <h2>Blank model space</h2>
+            <p>
+              Start with <kbd>L</kbd> for a line, <kbd>C</kbd> for a circle, or type a command.
+              Your drawing stays local.
+            </p>
+            <div class="empty-actions">
+              <button class="btn primary" type="button" onClick={() => cad.setTool("line")}>
+                <Icon name="line" size={16} /> Start line
+              </button>
+              <button class="btn" type="button" onClick={() => cad.zoomFit()}>
+                <Icon name="fit" size={16} /> Fit view
+              </button>
+            </div>
+          </div>
+        </div>
+      </Show>
+
+      <div class="canvas-nav" aria-label="View navigation">
+        <button class="icon-button" type="button" title="Zoom in" onClick={() => cad.zoomIn()}>
+          <Icon name="zoomIn" size={17} />
+        </button>
+        <button class="icon-button" type="button" title="Zoom out" onClick={() => cad.zoomOut()}>
+          <Icon name="zoomOut" size={17} />
+        </button>
+        <button class="icon-button" type="button" title="Zoom to extents (F)" onClick={() => cad.zoomFit()}>
+          <Icon name="fit" size={17} />
+        </button>
+      </div>
+
+      <div class="canvas-scale-pill">
+        <span class="scale-dot" />
+        {cad.activeTool().toUpperCase()} · {Math.round(cad.viewport().scale * 100)}%
+      </div>
+    </div>
+  );
+}
