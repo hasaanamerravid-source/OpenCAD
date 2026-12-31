@@ -1,0 +1,6 @@
+[toolchain]
+# Exact toolchain verified for the 1.1.1 release. Cargo.toml declares the
+# minimum (rust-version = "1.97") required by the locked dependency tree; this
+# pin makes local and CI builds reproducible.
+channel = "1.100.0"
+components = ["rustfmt", "clippy"]

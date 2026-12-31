@@ -136,7 +136,7 @@ export function PropertiesPanel() {
                   "#ffffff"
                 }
                 disabled={!single()!.color}
-                onInput={(event) =>
+                onChange={(event) =>
                   cad.updateEntity({ ...single()!, color: event.currentTarget.value } as any)
                 }
               />
@@ -386,7 +386,7 @@ export function PropertiesPanel() {
             />
             <div class="document-path" title={cad.filePath() ?? "Not saved yet"}>
               <Icon name="folder" size={15} />
-              <span>{cad.filePath() ?? "Unsaved local drawing"}</span>
+              <span>{cad.filePath() ?? "Not saved yet"}</span>
             </div>
           </Section>
 
@@ -404,41 +404,6 @@ export function PropertiesPanel() {
                 value={cad.doc().settings.snapSpacing}
                 onCommit={(snapSpacing) => cad.setSettingValue("snapSpacing", snapSpacing)}
               />
-            </div>
-            <div class="settings-toggle-list">
-              <label class="setting-toggle-row">
-                <span>Grid display</span>
-                <input type="checkbox" checked={cad.doc().settings.gridEnabled} onChange={() => cad.toggleSetting("gridEnabled")} />
-              </label>
-              <label class="setting-toggle-row">
-                <span>Grid snap</span>
-                <input type="checkbox" checked={cad.doc().settings.snapEnabled} onChange={() => cad.toggleSetting("snapEnabled")} />
-              </label>
-              <label class="setting-toggle-row">
-                <span>Object snap</span>
-                <input type="checkbox" checked={cad.doc().settings.objectSnapEnabled} onChange={() => cad.toggleSetting("objectSnapEnabled")} />
-              </label>
-              <label class="setting-toggle-row">
-                <span>Ortho mode</span>
-                <input type="checkbox" checked={cad.doc().settings.orthoEnabled} onChange={() => cad.toggleSetting("orthoEnabled")} />
-              </label>
-            </div>
-          </Section>
-
-          <Section title="Drawing statistics" icon="layers">
-            <div class="stats-grid">
-              <div><span>Objects</span><strong>{cad.doc().entities.length}</strong></div>
-              <div><span>Layers</span><strong>{cad.doc().layers.length}</strong></div>
-              <div><span>Selected</span><strong>{cad.selectedIds().length}</strong></div>
-              <div><span>History</span><strong>{cad.past().length + 1}</strong></div>
-            </div>
-            <div class="property-actions">
-              <button class="btn small" type="button" onClick={() => cad.exportDrawing("dxf")}>
-                <Icon name="dxf" size={15} /> DXF
-              </button>
-              <button class="btn small" type="button" onClick={() => cad.exportDrawing("svg")}>
-                <Icon name="svg" size={15} /> SVG
-              </button>
             </div>
           </Section>
         </Show>

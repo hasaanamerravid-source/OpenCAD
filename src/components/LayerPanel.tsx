@@ -141,17 +141,23 @@ export function LayerPanel() {
       </div>
 
       <footer class="panel-footer layer-footer">
-        <button class="btn small primary" type="button" onClick={() => cad.addLayer()}>
-          <Icon name="plus" size={15} /> New
+        <button
+          class="btn small primary"
+          type="button"
+          title="Create a new layer"
+          onClick={() => cad.addLayer()}
+        >
+          <Icon name="plus" size={15} /> New layer
         </button>
-        <button class="btn small" type="button" onClick={deleteCurrentLayer}>
-          <Icon name="trash" size={15} /> Delete current
+        <button
+          class="btn small danger"
+          type="button"
+          title="Delete the current layer (only when it has no objects)"
+          onClick={deleteCurrentLayer}
+        >
+          <Icon name="trash" size={15} /> Delete current layer
         </button>
       </footer>
-
-      <div class="panel-hint">
-        Double-click a layer name to rename it. Locked layers remain visible but cannot be edited.
-      </div>
     </aside>
   );
 }

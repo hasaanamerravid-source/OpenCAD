@@ -1,5 +1,5 @@
 // Generates the simple OpenCAD app icon as a dependency-free 1024×1024 PNG.
-// The mark is a flat CAD-red tile with a white geometric A monogram.
+// The mark is a neutral steel tile with a geometric drafting compass/crosshair.
 import { deflateSync } from "node:zlib";
 import { writeFileSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -50,18 +50,32 @@ function line(x0, y0, x1, y1, width, color) {
   }
 }
 
-const red = [200, 59, 50, 255];
-const white = [255, 255, 255, 255];
-const whiteSoft = [255, 255, 255, 184];
+function ring(xc, yc, radius, width, color) {
+  const outer = radius + width / 2 + 1;
+  for (let y = Math.floor(yc - outer); y <= Math.ceil(yc + outer); y++) {
+    for (let x = Math.floor(xc - outer); x <= Math.ceil(xc + outer); x++) {
+      const d = Math.abs(Math.hypot(x - xc, y - yc) - radius);
+      if (d <= width / 2) blend(x, y, color, Math.min(1, width / 2 - d + 0.5));
+    }
+  }
+}
+
+const tile = [27, 36, 48, 255];
+const tileEdge = [90, 169, 255, 96];
+const accent = [90, 169, 255, 255];
+const pale = [232, 234, 237, 255];
 
 // Flat rounded application tile.
-roundedRect(32, 32, 992, 992, 208, red);
+roundedRect(32, 32, 992, 992, 208, tile);
+ring(512, 512, 466, 6, tileEdge);
 
-// Geometric A / drafting monogram, scaled from the 64×64 SVG mark.
-line(312, 760, 512, 264, 99, white);
-line(512, 264, 712, 760, 99, white);
-line(403, 595, 621, 595, 86, white);
-line(387, 760, 637, 760, 38, whiteSoft);
+// Geometric drafting compass / crosshair mark (no letter monogram).
+ring(512, 512, 276, 34, accent);
+line(512, 136, 512, 300, 28, pale);
+line(512, 724, 512, 888, 28, pale);
+line(136, 512, 300, 512, 28, pale);
+line(724, 512, 888, 512, 28, pale);
+ring(512, 512, 46, 40, pale);
 
 // PNG encoding.
 const crcTable = new Uint32Array(256);

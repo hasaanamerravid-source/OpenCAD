@@ -4,6 +4,8 @@ OpenCAD welcomes contributions from CAD users, geometry developers, accessibilit
 
 ## Development setup
 
+Requires Node.js 22+ and Rust 1.97+ (the exact toolchain, 1.100.0, is pinned in `rust-toolchain.toml`), plus the Tauri 2 system dependencies for your OS.
+
 ```bash
 npm install
 npm run tauri:dev
@@ -19,15 +21,25 @@ Before opening a pull request, run:
 
 ```bash
 npm run build
+npm test
+npm audit --audit-level=high
+cargo fmt --all -- --check
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 cargo test --manifest-path src-tauri/Cargo.toml
 cargo check --manifest-path src-tauri/Cargo.toml
 ```
+
+CI runs the frontend build, Vitest tests, npm audit, Rust tests/check, cargo audit, and a version consistency check.
+
+## Version bumps
+
+The version must match in `package.json`, `src-tauri/Cargo.toml`, and `src-tauri/tauri.conf.json`. Update all three together (along with `CHANGELOG.md`); CI fails on any mismatch. Do not bump versions in unrelated pull requests.
 
 ## Architecture rules
 
 - Keep the document schema in `src/types/cad.ts` and `src-tauri/src/model.rs` aligned.
 - Put reusable geometry logic in `src/lib/geometry.ts` or `src-tauri/src/geometry.rs`.
-- Keep React-style component state local unless it affects the document, selection, viewport, or command pipeline.
+- Keep component state local unless it affects the document, selection, viewport, or command pipeline.
 - Prefer pure document operations followed by a single history commit.
 - Do not add cloud accounts, telemetry, or network dependencies to the core application without an explicit opt-in design.
 - Preserve keyboard operability and accessible labels for every new control.

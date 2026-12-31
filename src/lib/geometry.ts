@@ -72,11 +72,99 @@ export function formatNumber(value: number | null | undefined, digits = 3): stri
   return String(rounded);
 }
 
+const DECIMAL_NUMBER = /^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?$/;
+
+/** Parses a single decimal number. Commas are ambiguous (thousands vs. coordinate separator) and are rejected. */
 export function parseNumber(text: string): number | null {
-  const normalized = text.trim().replace(/,/g, "");
-  if (!normalized) return null;
+  const normalized = text.trim();
+  if (!normalized || normalized.includes(",") || !DECIMAL_NUMBER.test(normalized)) {
+    return null;
+  }
   const value = Number(normalized);
   return Number.isFinite(value) ? value : null;
+}
+
+export type CoordinateKind = "cartesian" | "polar" | "distance";
+
+export interface CoordinateParseResult {
+  point: Point;
+  /** True for @relative coordinates and bare direct distances. */
+  relative: boolean;
+  kind: CoordinateKind;
+}
+
+/**
+ * Parses CAD coordinate entry:
+ * - `x,y` (or `x y`): absolute cartesian
+ * - `@dx,dy` (or `@dx dy`): relative cartesian from `reference`
+ * - `d<a`: absolute polar from the origin
+ * - `@d<a`: relative polar from `reference`
+ * - bare `d`: direct distance from `reference` toward `cursor` (or +X when no direction)
+ */
+export function parseCoordinateInput(
+  input: string,
+  reference: Point = { x: 0, y: 0 },
+  cursor?: Point | null,
+): CoordinateParseResult | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  const relative = trimmed.startsWith("@");
+  const body = (relative ? trimmed.slice(1) : trimmed).trim();
+  if (!body) return null;
+
+  const polarMatch = body.match(
+    /^([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?)\s*<\s*([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?)$/,
+  );
+  if (polarMatch) {
+    const radius = Number(polarMatch[1]);
+    const angle = degreesToRadians(Number(polarMatch[2]));
+    const origin = relative ? reference : { x: 0, y: 0 };
+    return {
+      point: {
+        x: origin.x + Math.cos(angle) * radius,
+        y: origin.y + Math.sin(angle) * radius,
+      },
+      relative,
+      kind: "polar",
+    };
+  }
+
+  const parts = body.split(/[,\s]+/).filter(Boolean);
+  if (parts.length === 2) {
+    const x = parseNumber(parts[0]);
+    const y = parseNumber(parts[1]);
+    if (x === null || y === null) return null;
+    return {
+      point: relative
+        ? { x: reference.x + x, y: reference.y + y }
+        : { x, y },
+      relative,
+      kind: "cartesian",
+    };
+  }
+
+  if (parts.length === 1) {
+    const amount = parseNumber(parts[0]);
+    if (amount === null) return null;
+    let dx = 1;
+    let dy = 0;
+    if (cursor) {
+      const vx = cursor.x - reference.x;
+      const vy = cursor.y - reference.y;
+      const length = Math.hypot(vx, vy);
+      if (length > EPSILON) {
+        dx = vx / length;
+        dy = vy / length;
+      }
+    }
+    return {
+      point: { x: reference.x + dx * amount, y: reference.y + dy * amount },
+      relative: true,
+      kind: "distance",
+    };
+  }
+
+  return null;
 }
 
 export function pointsEqual(a: Point, b: Point, tolerance = EPSILON): boolean {
@@ -123,9 +211,19 @@ export interface DimensionGeometry {
   normal: Point;
   label: string;
   offset: number;
+  textHeight: number;
 }
 
-export function dimensionGeometry(entity: DimensionEntity): DimensionGeometry {
+export const DEFAULT_TEXT_HEIGHT = 10;
+
+/** Shared dimension geometry so canvas, bounds, hit testing and exports agree on one text height. */
+export function dimensionGeometry(
+  entity: DimensionEntity,
+  textHeight = DEFAULT_TEXT_HEIGHT,
+): DimensionGeometry {
+  const height = Number.isFinite(textHeight) && textHeight > 0
+    ? textHeight
+    : DEFAULT_TEXT_HEIGHT;
   const dx = entity.end.x - entity.start.x;
   const dy = entity.end.y - entity.start.y;
   const length = Math.hypot(dx, dy);
@@ -138,6 +236,7 @@ export function dimensionGeometry(entity: DimensionEntity): DimensionGeometry {
       normal: { x: 0, y: 1 },
       label,
       offset: 0,
+      textHeight: height,
     };
   }
   const u = { x: dx / length, y: dy / length };
@@ -153,10 +252,23 @@ export function dimensionGeometry(entity: DimensionEntity): DimensionGeometry {
     x: entity.end.x + normal.x * offset,
     y: entity.end.y + normal.y * offset,
   };
-  return { d1, d2, mid: midpoint(d1, d2), normal, label, offset };
+  return { d1, d2, mid: midpoint(d1, d2), normal, label, offset, textHeight: height };
 }
 
-export function entityPathPoints(entity: Entity): Point[] {
+export function dimensionLabelBounds(dim: DimensionGeometry): Bounds {
+  const textWidth = Math.max(dim.label.length, 1) * dim.textHeight * 0.6;
+  return {
+    minX: dim.mid.x - textWidth / 2,
+    maxX: dim.mid.x + textWidth / 2,
+    minY: dim.mid.y - dim.textHeight,
+    maxY: dim.mid.y + dim.textHeight,
+  };
+}
+
+export function entityPathPoints(
+  entity: Entity,
+  textHeight = DEFAULT_TEXT_HEIGHT,
+): Point[] {
   switch (entity.type) {
     case "line":
       return [entity.start, entity.end];
@@ -176,7 +288,7 @@ export function entityPathPoints(entity: Entity): Point[] {
     case "arc":
       return arcSamplePoints(entity);
     case "dimension": {
-      const dim = dimensionGeometry(entity);
+      const dim = dimensionGeometry(entity, textHeight);
       return [entity.start, entity.end, dim.d1, dim.d2];
     }
     case "text":
@@ -184,18 +296,20 @@ export function entityPathPoints(entity: Entity): Point[] {
   }
 }
 
-export function entityBounds(entity: Entity): Bounds | null {
+export function entityBounds(
+  entity: Entity,
+  textHeight = DEFAULT_TEXT_HEIGHT,
+): Bounds | null {
   if (entity.type === "dimension") {
-    const dim = dimensionGeometry(entity);
-    const textWidth = Math.max(dim.label.length, 1) * 6;
-    const textHeight = 10;
+    const dim = dimensionGeometry(entity, textHeight);
+    const label = dimensionLabelBounds(dim);
     const corners = [
       entity.start,
       entity.end,
       dim.d1,
       dim.d2,
-      { x: dim.mid.x - textWidth / 2, y: dim.mid.y - textHeight },
-      { x: dim.mid.x + textWidth / 2, y: dim.mid.y + textHeight },
+      { x: label.minX, y: label.minY },
+      { x: label.maxX, y: label.maxY },
     ];
     return boundsFromPoints(corners);
   }
@@ -215,7 +329,7 @@ export function entityBounds(entity: Entity): Bounds | null {
     }));
     return boundsFromPoints(corners);
   }
-  const points = entityPathPoints(entity);
+  const points = entityPathPoints(entity, textHeight);
   if (!points.length) return null;
   return boundsFromPoints(points);
 }
@@ -236,7 +350,10 @@ export function boundsFromPoints(points: Point[]): Bounds | null {
   return { minX, minY, maxX, maxY };
 }
 
-export function documentBounds(entities: Entity[]): Bounds | null {
+export function documentBounds(
+  entities: Entity[],
+  textHeight = DEFAULT_TEXT_HEIGHT,
+): Bounds | null {
   const bounds: Bounds = {
     minX: Infinity,
     minY: Infinity,
@@ -245,7 +362,7 @@ export function documentBounds(entities: Entity[]): Bounds | null {
   };
   let found = false;
   for (const entity of entities) {
-    const b = entityBounds(entity);
+    const b = entityBounds(entity, textHeight);
     if (!b) continue;
     found = true;
     bounds.minX = Math.min(bounds.minX, b.minX);
@@ -256,6 +373,32 @@ export function documentBounds(entities: Entity[]): Bounds | null {
   return found ? bounds : null;
 }
 
+export function combineBounds(list: Array<Bounds | null | undefined>): Bounds | null {
+  const result: Bounds = {
+    minX: Infinity,
+    minY: Infinity,
+    maxX: -Infinity,
+    maxY: -Infinity,
+  };
+  let found = false;
+  for (const b of list) {
+    if (!b) continue;
+    found = true;
+    result.minX = Math.min(result.minX, b.minX);
+    result.minY = Math.min(result.minY, b.minY);
+    result.maxX = Math.max(result.maxX, b.maxX);
+    result.maxY = Math.max(result.maxY, b.maxY);
+  }
+  return found ? result : null;
+}
+
+export function boundsCenter(bounds: Bounds): Point {
+  return {
+    x: (bounds.minX + bounds.maxX) / 2,
+    y: (bounds.minY + bounds.maxY) / 2,
+  };
+}
+
 export function boundsIntersect(a: Bounds, b: Bounds): boolean {
   return !(a.maxX < b.minX || a.minX > b.maxX || a.maxY < b.minY || a.minY > b.maxY);
 }
@@ -264,10 +407,99 @@ export function pointInBounds(p: Point, b: Bounds): boolean {
   return p.x >= b.minX && p.x <= b.maxX && p.y >= b.minY && p.y <= b.maxY;
 }
 
+/** Uniform grid buckets for fast spatial queries (snap, hit testing, intersections). */
+export class SpatialGrid<T> {
+  private readonly cellSize: number;
+  private readonly cells = new Map<string, T[]>();
+  private readonly oversized: T[] = [];
+
+  constructor(cellSize: number) {
+    this.cellSize = Math.max(cellSize, 1e-6);
+  }
+
+  private key(cx: number, cy: number): string {
+    return `${cx}:${cy}`;
+  }
+
+  add(item: T, bounds: Bounds): void {
+    if (
+      !Number.isFinite(bounds.minX) ||
+      !Number.isFinite(bounds.minY) ||
+      !Number.isFinite(bounds.maxX) ||
+      !Number.isFinite(bounds.maxY)
+    ) {
+      return;
+    }
+    const x0 = Math.floor(bounds.minX / this.cellSize);
+    const x1 = Math.floor(bounds.maxX / this.cellSize);
+    const y0 = Math.floor(bounds.minY / this.cellSize);
+    const y1 = Math.floor(bounds.maxY / this.cellSize);
+    if ((x1 - x0 + 1) * (y1 - y0 + 1) > 512) {
+      this.oversized.push(item);
+      return;
+    }
+    for (let cx = x0; cx <= x1; cx++) {
+      for (let cy = y0; cy <= y1; cy++) {
+        const key = this.key(cx, cy);
+        let bucket = this.cells.get(key);
+        if (!bucket) {
+          bucket = [];
+          this.cells.set(key, bucket);
+        }
+        bucket.push(item);
+      }
+    }
+  }
+
+  query(point: Point, radius = 0): T[] {
+    const bounds: Bounds = {
+      minX: point.x - radius,
+      minY: point.y - radius,
+      maxX: point.x + radius,
+      maxY: point.y + radius,
+    };
+    return this.queryBounds(bounds);
+  }
+
+  queryBounds(bounds: Bounds): T[] {
+    const x0 = Math.floor(bounds.minX / this.cellSize);
+    const x1 = Math.floor(bounds.maxX / this.cellSize);
+    const y0 = Math.floor(bounds.minY / this.cellSize);
+    const y1 = Math.floor(bounds.maxY / this.cellSize);
+    const result: T[] = [...this.oversized];
+    const seen = new Set<T>(this.oversized);
+    if ((x1 - x0 + 1) * (y1 - y0 + 1) > 4096) {
+      for (const bucket of this.cells.values()) {
+        for (const item of bucket) {
+          if (!seen.has(item)) {
+            seen.add(item);
+            result.push(item);
+          }
+        }
+      }
+      return result;
+    }
+    for (let cx = x0; cx <= x1; cx++) {
+      for (let cy = y0; cy <= y1; cy++) {
+        const bucket = this.cells.get(this.key(cx, cy));
+        if (!bucket) continue;
+        for (const item of bucket) {
+          if (!seen.has(item)) {
+            seen.add(item);
+            result.push(item);
+          }
+        }
+      }
+    }
+    return result;
+  }
+}
+
 export function hitTestEntity(
   entity: Entity,
   world: Point,
   tolerance: number,
+  textHeight = DEFAULT_TEXT_HEIGHT,
 ): boolean {
   switch (entity.type) {
     case "line":
@@ -294,7 +526,7 @@ export function hitTestEntity(
       return false;
     }
     case "dimension": {
-      const dim = dimensionGeometry(entity);
+      const dim = dimensionGeometry(entity, textHeight);
       if (
         distancePointToSegment(world, dim.d1, dim.d2) <= tolerance ||
         distancePointToSegment(world, entity.start, dim.d1) <= tolerance ||
@@ -302,17 +534,16 @@ export function hitTestEntity(
       ) {
         return true;
       }
-      const textWidth = Math.max(dim.label.length, 1) * 6;
-      const textBox: Bounds = {
-        minX: dim.mid.x - textWidth / 2 - tolerance,
-        maxX: dim.mid.x + textWidth / 2 + tolerance,
-        minY: dim.mid.y - 10 - tolerance,
-        maxY: dim.mid.y + 10 + tolerance,
-      };
-      return pointInBounds(world, textBox);
+      const textBox = dimensionLabelBounds(dim);
+      return pointInBounds(world, {
+        minX: textBox.minX - tolerance,
+        maxX: textBox.maxX + tolerance,
+        minY: textBox.minY - tolerance,
+        maxY: textBox.maxY + tolerance,
+      });
     }
     case "text": {
-      const b = entityBounds(entity);
+      const b = entityBounds(entity, textHeight);
       return b ? pointInBounds(world, b) : false;
     }
   }
@@ -341,8 +572,13 @@ export function transformEntity(entity: Entity, dx: number, dy: number): Entity 
   }
 }
 
-export function rotateEntity(entity: Entity, angle: number, origin?: Point): Entity {
-  const b = entityBounds(entity);
+export function rotateEntity(
+  entity: Entity,
+  angle: number,
+  origin?: Point,
+  textHeight = DEFAULT_TEXT_HEIGHT,
+): Entity {
+  const b = entityBounds(entity, textHeight);
   const center =
     origin ??
     (b

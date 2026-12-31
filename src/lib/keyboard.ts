@@ -15,7 +15,7 @@ export function hasModifier(event: KeyboardEvent): boolean {
 }
 
 export function shortcutLabel(keys: string): string {
-  const platform = navigator.platform.toLowerCase();
+  const platform = typeof navigator !== "undefined" ? navigator.platform.toLowerCase() : "";
   const mac = platform.includes("mac");
   return keys.replace("Ctrl", mac ? "⌘" : "Ctrl");
 }

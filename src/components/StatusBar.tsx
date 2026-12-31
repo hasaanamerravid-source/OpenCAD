@@ -6,13 +6,27 @@ import { Icon } from "./Icons";
 export function StatusBar() {
   const coordinate = () => cad.cursorWorld();
   const settings = () => cad.doc().settings;
+  const saveState = () =>
+    cad.busy()
+      ? "busy"
+      : !cad.filePath() || cad.dirty()
+        ? "dirty"
+        : "saved";
+  const saveLabel = () =>
+    cad.busy()
+      ? "Working"
+      : !cad.filePath()
+        ? "Not saved yet"
+        : cad.dirty()
+          ? "Unsaved changes"
+          : "Saved";
 
   return (
     <footer class="status-bar" aria-label="Drawing status">
       <div class="status-group status-left">
-        <span class={`status-state ${cad.busy() ? "busy" : cad.dirty() ? "dirty" : "saved"}`}>
+        <span class={`status-state ${saveState()}`}>
           <span class="status-dot" />
-          {cad.busy() ? "Working" : cad.dirty() ? "Unsaved" : "Saved locally"}
+          {saveLabel()}
         </span>
         <span class="status-divider" />
         <span class="status-item">

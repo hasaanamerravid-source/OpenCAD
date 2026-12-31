@@ -1,13 +1,23 @@
 import type {
+  Bounds,
   CadDocument,
   DocumentSettings,
   Entity,
   Layer,
   Point,
 } from "../types/cad";
-import { createDimension, transformEntity, uid } from "./geometry";
+import {
+  combineBounds,
+  createDimension,
+  documentBounds,
+  entityBounds,
+  rotateEntity,
+  transformEntity,
+  uid,
+} from "./geometry";
 
 export const DEFAULT_LAYER_ID = "layer_0";
+export const DEFAULT_TEXT_HEIGHT = 10;
 
 export function defaultSettings(): DocumentSettings {
   return {
@@ -20,6 +30,7 @@ export function defaultSettings(): DocumentSettings {
     orthoEnabled: false,
     polarEnabled: true,
     showLineWeights: true,
+    textHeight: DEFAULT_TEXT_HEIGHT,
   };
 }
 
@@ -66,13 +77,12 @@ export function createDefaultDocument(name = "Untitled Drawing"): CadDocument {
     entities: [],
     settings: defaultSettings(),
     metadata: {
-      generator: "OpenCAD 1.1.0",
-      profile: "professional-2d",
+      generator: "OpenCAD 1.1.1",
     },
   };
 }
 
-/** A small, editable starter drawing shown on first launch. New documents remain blank. */
+/** Optional demo drawing for the help menu. New documents start blank. */
 export function createStarterDocument(): CadDocument {
   const doc = createDefaultDocument("OpenCAD Starter");
   const layerWalls = doc.layers[1].id;
@@ -261,32 +271,134 @@ export function rotateEntities(
   return touchDocument({
     ...doc,
     entities: doc.entities.map((entity) =>
-      set.has(entity.id) ? transformRotate(entity, angle, origin) : entity,
+      set.has(entity.id)
+        ? rotateEntity(entity, angle, origin, doc.settings.textHeight)
+        : entity,
     ),
   });
 }
 
-// Local import avoids a circular-looking public API while keeping geometry pure.
-import { rotateEntity } from "./geometry";
-function transformRotate(entity: Entity, angle: number, origin?: Point): Entity {
-  return rotateEntity(entity, angle, origin);
+export function isProtectedLayer(layer: Pick<Layer, "id" | "name">): boolean {
+  return layer.id === DEFAULT_LAYER_ID || layer.name.trim() === "0";
+}
+
+export function layerNameExists(
+  doc: CadDocument,
+  name: string,
+  excludeLayerId?: string,
+): boolean {
+  const normalized = name.trim().toLowerCase();
+  return doc.layers.some(
+    (layer) =>
+      layer.id !== excludeLayerId && layer.name.trim().toLowerCase() === normalized,
+  );
+}
+
+/** Returns a case-insensitively unique layer name, appending “ 2”, “ 3”, … when needed. */
+export function uniqueLayerName(
+  doc: CadDocument,
+  desired: string,
+  excludeLayerId?: string,
+): string {
+  const requested = desired.trim() || "Layer";
+  if (!layerNameExists(doc, requested, excludeLayerId)) return requested;
+  // Number against the existing layer's spelling so "walls" -> "Walls 2"
+  // when the document already contains "Walls".
+  const existing = doc.layers.find(
+    (layer) =>
+      layer.id !== excludeLayerId &&
+      layer.name.trim().toLowerCase() === requested.toLowerCase(),
+  );
+  const base = existing?.name.trim() || requested;
+  for (let suffix = 2; ; suffix++) {
+    const candidate = `${base} ${suffix}`;
+    if (!layerNameExists(doc, candidate, excludeLayerId)) return candidate;
+  }
 }
 
 export function addLayer(doc: CadDocument, layer: Layer): CadDocument {
-  return touchDocument({ ...doc, layers: [...doc.layers, layer] });
+  const uniqueName = uniqueLayerName(doc, layer.name);
+  return touchDocument({
+    ...doc,
+    layers: [...doc.layers, { ...layer, name: uniqueName }],
+  });
 }
 
 export function updateLayer(doc: CadDocument, layer: Layer): CadDocument {
+  const existing = doc.layers.find((candidate) => candidate.id === layer.id);
+  if (!existing) return doc;
+  const name = layer.name.trim();
+  if (!name) return doc;
+  if (isProtectedLayer(existing) && name !== existing.name) return doc;
+  if (layerNameExists(doc, name, layer.id)) return doc;
   return touchDocument({
     ...doc,
-    layers: doc.layers.map((existing) => (existing.id === layer.id ? layer : existing)),
+    layers: doc.layers.map((candidate) =>
+      candidate.id === layer.id ? { ...layer, name } : candidate,
+    ),
   });
 }
 
 export function deleteLayer(doc: CadDocument, layerId: string): CadDocument {
+  const layer = doc.layers.find((candidate) => candidate.id === layerId);
+  if (!layer || isProtectedLayer(layer)) return doc;
   return touchDocument({
     ...doc,
-    layers: doc.layers.filter((layer) => layer.id !== layerId),
+    layers: doc.layers.filter((candidate) => candidate.id !== layerId),
+    entities: doc.entities.filter((entity) => entity.layerId !== layerId),
+  });
+}
+
+/** Combined bounds of a subset of entities, used for shared rotation origin and selection reference. */
+/** Combined bounds of one or more entities, honouring the document dimension text height. */
+export function combinedBounds(
+  entities: Entity[],
+  textHeight = DEFAULT_TEXT_HEIGHT,
+): Bounds | null {
+  return documentBounds(entities, textHeight);
+}
+
+export function selectionBounds(
+  doc: CadDocument,
+  ids: string[],
+): Bounds | null {
+  const set = new Set(ids);
+  return combineBounds(
+    doc.entities
+      .filter((entity) => set.has(entity.id))
+      .map((entity) => entityBounds(entity, doc.settings.textHeight)),
+  );
+}
+
+/** Scales all drawing geometry (coordinates, radii, text heights) by `factor`. */
+export function scaleDocumentGeometry(doc: CadDocument, factor: number): CadDocument {
+  if (!Number.isFinite(factor) || Math.abs(factor - 1) < 1e-12) return doc;
+  const scale = (p: Point): Point => ({ x: p.x * factor, y: p.y * factor });
+  const entities = doc.entities.map((entity): Entity => {
+    switch (entity.type) {
+      case "line":
+        return { ...entity, start: scale(entity.start), end: scale(entity.end) };
+      case "polyline":
+        return { ...entity, points: entity.points.map(scale) };
+      case "circle":
+        return { ...entity, center: scale(entity.center), radius: entity.radius * factor };
+      case "arc":
+        return { ...entity, center: scale(entity.center), radius: entity.radius * factor };
+      case "text":
+        return { ...entity, position: scale(entity.position), height: entity.height * factor };
+      case "dimension":
+        return {
+          ...entity,
+          start: scale(entity.start),
+          end: scale(entity.end),
+          dimLine: scale(entity.dimLine),
+        };
+    }
+  });
+  return touchDocument({
+    ...doc,
+    entities,
+    settings: { ...doc.settings, textHeight: doc.settings.textHeight * factor },
   });
 }
 

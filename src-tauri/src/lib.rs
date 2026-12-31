@@ -1,11 +1,13 @@
-mod dxf;
-mod dxf_import;
-mod files;
-mod geometry;
-mod model;
-mod svg;
+pub mod dxf;
+pub mod dxf_import;
+pub mod files;
+pub mod geometry;
+pub mod model;
+pub mod svg;
 
+use files::AppState;
 use model::{AppInfo, CadDocument, FileResult, OpenFileResult};
+use tauri::State;
 
 #[tauri::command]
 fn app_info() -> AppInfo {
@@ -18,38 +20,73 @@ fn app_info() -> AppInfo {
 }
 
 #[tauri::command]
-fn save_document(
+async fn save_document(
     app: tauri::AppHandle,
+    state: State<'_, AppState>,
     document: CadDocument,
-    path: Option<String>,
+    save_as: bool,
 ) -> Result<Option<FileResult>, String> {
-    files::save_document(&app, document, path)
+    files::save_document(&app, &state, document, save_as).await
 }
 
 #[tauri::command]
-fn open_document(app: tauri::AppHandle) -> Result<Option<OpenFileResult>, String> {
-    files::open_document(&app)
-}
-
-#[tauri::command]
-fn export_document(
+async fn open_document(
     app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<OpenFileResult>, String> {
+    files::open_document(&app, &state).await
+}
+
+#[tauri::command]
+async fn export_document(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
     document: CadDocument,
     format: String,
-    path: Option<String>,
 ) -> Result<Option<FileResult>, String> {
-    files::export_document(&app, document, &format, path)
+    files::export_document(&app, &state, document, &format).await
+}
+
+#[tauri::command]
+fn autosave_document(app: tauri::AppHandle, document: CadDocument) -> Result<(), String> {
+    files::autosave_document(&app, document)
+}
+
+#[tauri::command]
+fn clear_save_path(state: State<'_, AppState>) {
+    files::clear_save_path(&state);
+}
+
+#[tauri::command]
+fn has_recovery(app: tauri::AppHandle) -> Result<bool, String> {
+    files::has_recovery(&app)
+}
+
+#[tauri::command]
+fn load_recovery(app: tauri::AppHandle) -> Result<Option<OpenFileResult>, String> {
+    files::load_recovery(&app)
+}
+
+#[tauri::command]
+fn discard_recovery(app: tauri::AppHandle) -> Result<(), String> {
+    files::discard_recovery(&app)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(AppState::default())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             app_info,
             save_document,
             open_document,
-            export_document
+            export_document,
+            autosave_document,
+            clear_save_path,
+            has_recovery,
+            load_recovery,
+            discard_recovery
         ])
         .run(tauri::generate_context!())
         .expect("error while running OpenCAD");

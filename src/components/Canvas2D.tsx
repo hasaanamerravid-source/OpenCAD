@@ -11,8 +11,23 @@ import {
   hitTestEntity,
 } from "../lib/geometry";
 import { screenToWorld, worldToScreen, type Size } from "../lib/viewport";
-import type { Entity, Point, Viewport } from "../types/cad";
+import type {
+  Bounds,
+  CadDocument,
+  DimensionEntity,
+  Entity,
+  Layer,
+  Point,
+  Viewport,
+} from "../types/cad";
 import { Icon } from "./Icons";
+
+type GripKind = "point" | "center" | "radius" | "arcStart" | "arcEnd";
+
+interface HandleDescriptor {
+  point: Point;
+  kind: GripKind;
+}
 
 type DragState =
   | { kind: "pan"; pointerId: number }
@@ -31,9 +46,57 @@ type DragState =
       currentWorld: Point;
       ids: string[];
       moved: boolean;
+    }
+  | {
+      kind: "grip";
+      pointerId: number;
+      entityId: string;
+      handleIndex: number;
+      startWorld: Point;
+      currentWorld: Point;
+      moved: boolean;
+      preview: Entity | null;
     };
 
 const TAU = Math.PI * 2;
+const DEFAULT_TEXT_HEIGHT = 10;
+
+// Geometry helpers accept an optional world-space text height in v1.1.1;
+// calling through these wrappers stays compatible with either signature.
+const dimensionGeometryWithHeight = dimensionGeometry as (
+  entity: DimensionEntity,
+  textHeight?: number,
+) => ReturnType<typeof dimensionGeometry>;
+const entityBoundsWithHeight = entityBounds as (
+  entity: Entity,
+  textHeight?: number,
+) => Bounds | null;
+const hitTestEntityWithHeight = hitTestEntity as (
+  entity: Entity,
+  world: Point,
+  tolerance: number,
+  textHeight?: number,
+) => boolean;
+
+function textHeightOf(document: CadDocument): number {
+  const value = (document.settings as { textHeight?: number }).textHeight;
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? value
+    : DEFAULT_TEXT_HEIGHT;
+}
+
+function layerMapOf(document: CadDocument): Map<string, Layer> {
+  return new Map(document.layers.map((layer) => [layer.id, layer]));
+}
+
+function offsetBounds(bounds: Bounds, offset: Point): Bounds {
+  return {
+    minX: bounds.minX + offset.x,
+    minY: bounds.minY + offset.y,
+    maxX: bounds.maxX + offset.x,
+    maxY: bounds.maxY + offset.y,
+  };
+}
 
 function traceEntityPath(
   ctx: CanvasRenderingContext2D,
@@ -63,7 +126,6 @@ function traceEntityPath(
     case "circle": {
       const c = project(entity.center);
       ctx.arc(c.x, c.y, Math.max(0.4, entity.radius * 1), 0, TAU);
-      // Radius is converted by the caller's projector scale wrapper below.
       break;
     }
     case "arc": {
@@ -79,6 +141,8 @@ function traceEntityPath(
     }
     case "text":
       break;
+    case "dimension":
+      break;
   }
 }
 
@@ -90,6 +154,7 @@ function drawEntityShape(
   layerColor: string,
   selected: boolean,
   hovered: boolean,
+  textHeight: number,
   offset: Point = { x: 0, y: 0 },
 ): void {
   const project = (point: Point): Point =>
@@ -109,7 +174,7 @@ function drawEntityShape(
     ctx.arc(c.x, c.y, Math.max(0.5, entity.radius * viewport.scale), 0, TAU);
     ctx.stroke();
   } else if (entity.type === "dimension") {
-    const dim = dimensionGeometry(entity);
+    const dim = dimensionGeometryWithHeight(entity, textHeight);
     const a = project(entity.start);
     const b = project(entity.end);
     const d1 = project(dim.d1);
@@ -152,11 +217,13 @@ function drawEntityShape(
     arrow(d1, 1);
     arrow(d2, -1);
 
+    // One world-space text height drives the dimension text and its label box.
+    const fontSize = Math.max(7, textHeight * viewport.scale);
     const label = dim.label;
-    ctx.font = `650 11px "Cascadia Mono", "JetBrains Mono", Consolas, monospace`;
+    ctx.font = `650 ${fontSize}px "Cascadia Mono", "JetBrains Mono", Consolas, monospace`;
     const metrics = ctx.measureText(label);
-    const boxWidth = metrics.width + 10;
-    const boxHeight = 16;
+    const boxWidth = metrics.width + fontSize * 0.6;
+    const boxHeight = fontSize * 1.45;
     ctx.fillStyle = "rgba(24, 26, 29, 0.94)";
     ctx.strokeStyle = selected ? "rgba(125,184,255,.55)" : "rgba(120,132,148,.35)";
     ctx.lineWidth = 1;
@@ -184,41 +251,114 @@ function drawEntityShape(
   ctx.restore();
 }
 
-function entityHandlePoints(entity: Entity): Point[] {
+function entityHandles(entity: Entity): HandleDescriptor[] {
   switch (entity.type) {
     case "line":
-      return [entity.start, entity.end];
+      return [
+        { point: entity.start, kind: "point" },
+        { point: entity.end, kind: "point" },
+      ];
     case "polyline":
-      return entity.points;
+      return entity.points.map((point) => ({ point, kind: "point" as const }));
     case "circle": {
-      const points = [entity.center];
+      const handles: HandleDescriptor[] = [{ point: entity.center, kind: "center" }];
       for (let i = 0; i < 4; i++) {
         const a = (i * Math.PI) / 2;
-        points.push({
-          x: entity.center.x + Math.cos(a) * entity.radius,
-          y: entity.center.y + Math.sin(a) * entity.radius,
+        handles.push({
+          point: {
+            x: entity.center.x + Math.cos(a) * entity.radius,
+            y: entity.center.y + Math.sin(a) * entity.radius,
+          },
+          kind: "radius",
         });
       }
-      return points;
+      return handles;
     }
     case "arc": {
       const endAngle = entity.startAngle + entity.sweepAngle;
       return [
-        entity.center,
+        { point: entity.center, kind: "center" },
         {
-          x: entity.center.x + Math.cos(entity.startAngle) * entity.radius,
-          y: entity.center.y + Math.sin(entity.startAngle) * entity.radius,
+          point: {
+            x: entity.center.x + Math.cos(entity.startAngle) * entity.radius,
+            y: entity.center.y + Math.sin(entity.startAngle) * entity.radius,
+          },
+          kind: "arcStart",
         },
         {
-          x: entity.center.x + Math.cos(endAngle) * entity.radius,
-          y: entity.center.y + Math.sin(endAngle) * entity.radius,
+          point: {
+            x: entity.center.x + Math.cos(endAngle) * entity.radius,
+            y: entity.center.y + Math.sin(endAngle) * entity.radius,
+          },
+          kind: "arcEnd",
         },
       ];
     }
     case "dimension":
-      return [entity.start, entity.end, entity.dimLine];
+      return [
+        { point: entity.start, kind: "point" },
+        { point: entity.end, kind: "point" },
+        { point: entity.dimLine, kind: "point" },
+      ];
     case "text":
-      return [entity.position];
+      return [{ point: entity.position, kind: "point" }];
+  }
+}
+
+function normalizedSignedSweep(sweep: number, sign: number): number {
+  const direction = sign < 0 ? -1 : 1;
+  let value = sweep;
+  while (value * direction < 0) value += direction * TAU;
+  while (value * direction > TAU) value -= direction * TAU;
+  return value;
+}
+
+function applyGrip(entity: Entity, handleIndex: number, target: Point): Entity | null {
+  switch (entity.type) {
+    case "line":
+      if (handleIndex === 0) return { ...entity, start: { ...target } };
+      if (handleIndex === 1) return { ...entity, end: { ...target } };
+      return null;
+    case "polyline": {
+      if (handleIndex < 0 || handleIndex >= entity.points.length) return null;
+      const points = entity.points.map((point, index) =>
+        index === handleIndex ? { ...target } : point,
+      );
+      return { ...entity, points };
+    }
+    case "circle": {
+      if (handleIndex === 0) return { ...entity, center: { ...target } };
+      const radius = Math.max(1e-4, distance(target, entity.center));
+      return { ...entity, radius };
+    }
+    case "arc": {
+      if (handleIndex === 0) return { ...entity, center: { ...target } };
+      const angle = Math.atan2(target.y - entity.center.y, target.x - entity.center.x);
+      const sign = Math.sign(entity.sweepAngle) || 1;
+      if (handleIndex === 1) {
+        const endAngle = entity.startAngle + entity.sweepAngle;
+        return {
+          ...entity,
+          startAngle: angle,
+          sweepAngle: normalizedSignedSweep(endAngle - angle, sign),
+        };
+      }
+      if (handleIndex === 2) {
+        return {
+          ...entity,
+          sweepAngle: normalizedSignedSweep(angle - entity.startAngle, sign),
+        };
+      }
+      return null;
+    }
+    case "dimension":
+      if (handleIndex === 0) return { ...entity, start: { ...target } };
+      if (handleIndex === 1) return { ...entity, end: { ...target } };
+      if (handleIndex === 2) return { ...entity, dimLine: { ...target } };
+      return null;
+    case "text":
+      if (handleIndex === 0) return { ...entity, position: { ...target } };
+      return null;
   }
 }
 
@@ -229,12 +369,12 @@ function drawHandles(
   size: Size,
   offset: Point = { x: 0, y: 0 },
 ): void {
-  const points = entityHandlePoints(entity);
+  const points = entityHandles(entity);
   ctx.save();
   ctx.lineWidth = 1.2;
   ctx.strokeStyle = "#8fc1ff";
   ctx.fillStyle = "#202327";
-  for (const world of points) {
+  for (const { point: world } of points) {
     const p = worldToScreen({ x: world.x + offset.x, y: world.y + offset.y }, viewport, size);
     ctx.beginPath();
     ctx.rect(p.x - 3.5, p.y - 3.5, 7, 7);
@@ -312,6 +452,7 @@ function drawDraft(
   if (!draftState) return;
   const cursor = draftState.cursor;
   const project = (p: Point) => worldToScreen(p, viewport, size);
+  const textHeight = textHeightOf(cad.doc());
 
   ctx.save();
   ctx.lineCap = "round";
@@ -427,6 +568,7 @@ function drawDraft(
         "#6aa9e9",
         false,
         false,
+        textHeight,
       );
     }
   }
@@ -483,6 +625,20 @@ function drawSnapMarker(
   ctx.restore();
 }
 
+/**
+ * Pointer capture keeps drags alive outside the canvas. It is an
+ * optimization, not a requirement: some environments (and synthetic test
+ * events) have no active pointer, in which case the call throws and the
+ * drag would otherwise never start.
+ */
+function capturePointer(element: Element, pointerId: number): void {
+  try {
+    element.setPointerCapture(pointerId);
+  } catch {
+    // Ignore: window-level pointermove/up listeners still drive the drag.
+  }
+}
+
 export function Canvas2D() {
   let canvasRef: HTMLCanvasElement | undefined;
   let containerRef: HTMLDivElement | undefined;
@@ -490,6 +646,8 @@ export function Canvas2D() {
   let wheelListener: ((event: WheelEvent) => void) | undefined;
   let keyDownListener: ((event: KeyboardEvent) => void) | undefined;
   let keyUpListener: ((event: KeyboardEvent) => void) | undefined;
+  let blurListener: (() => void) | undefined;
+  let rafId = 0;
   let spacePressed = false;
 
   const [drag, setDrag] = createSignal<DragState | null>(null);
@@ -509,11 +667,47 @@ export function Canvas2D() {
   function entityAt(world: Point): string | null {
     const tolerance = 9 / Math.max(cad.viewport().scale, 0.0001);
     const document = cad.doc();
+    const layerMap = layerMapOf(document);
+    const textHeight = textHeightOf(document);
+    const viewport = cad.viewport();
+    const size = cad.canvasSize();
+    const topLeft = screenToWorld({ x: 0, y: 0 }, viewport, size);
+    const bottomRight = screenToWorld({ x: size.width, y: size.height }, viewport, size);
+    const pad = tolerance * 2;
+    const viewBounds: Bounds = {
+      minX: Math.min(topLeft.x, bottomRight.x) - pad,
+      maxX: Math.max(topLeft.x, bottomRight.x) + pad,
+      minY: Math.min(topLeft.y, bottomRight.y) - pad,
+      maxY: Math.max(topLeft.y, bottomRight.y) + pad,
+    };
     for (let i = document.entities.length - 1; i >= 0; i--) {
       const entity = document.entities[i];
-      const layer = document.layers.find((candidate) => candidate.id === entity.layerId);
+      const layer = layerMap.get(entity.layerId);
       if (!layer?.visible) continue;
-      if (hitTestEntity(entity, world, tolerance)) return entity.id;
+      const bounds = entityBoundsWithHeight(entity, textHeight);
+      if (bounds && !boundsIntersect(bounds, viewBounds)) continue;
+      if (hitTestEntityWithHeight(entity, world, tolerance, textHeight)) return entity.id;
+    }
+    return null;
+  }
+
+  function gripAt(world: Point): { entityId: string; handleIndex: number } | null {
+    const selected = new Set(cad.selectedIds());
+    if (!selected.size) return null;
+    const document = cad.doc();
+    const layerMap = layerMapOf(document);
+    const tolerance = 8 / Math.max(cad.viewport().scale, 0.0001);
+    for (let i = document.entities.length - 1; i >= 0; i--) {
+      const entity = document.entities[i];
+      if (!selected.has(entity.id)) continue;
+      const layer = layerMap.get(entity.layerId);
+      if (!layer?.visible || layer.locked) continue;
+      const handles = entityHandles(entity);
+      for (let index = 0; index < handles.length; index++) {
+        if (distance(handles[index].point, world) <= tolerance) {
+          return { entityId: entity.id, handleIndex: index };
+        }
+      }
     }
     return null;
   }
@@ -532,13 +726,16 @@ export function Canvas2D() {
     const document = cad.doc();
     const selected = new Set(cad.selectedIds());
     const currentDrag = drag();
+    const textHeight = textHeightOf(document);
 
     ctx.fillStyle = "#181a1d";
     ctx.fillRect(0, 0, size.width, size.height);
 
-    drawGrid(ctx, viewport, size, document.settings.gridSpacing);
+    if (document.settings.gridEnabled) {
+      drawGrid(ctx, viewport, size, document.settings.gridSpacing);
+    }
 
-    const layerMap = new Map(document.layers.map((layer) => [layer.id, layer]));
+    const layerMap = layerMapOf(document);
     const moveDrag = currentDrag?.kind === "move" ? currentDrag : null;
     const moveOffset = moveDrag
       ? {
@@ -547,12 +744,29 @@ export function Canvas2D() {
         }
       : { x: 0, y: 0 };
 
+    const topLeft = screenToWorld({ x: 0, y: 0 }, viewport, size);
+    const bottomRight = screenToWorld({ x: size.width, y: size.height }, viewport, size);
+    const pad = 48 / Math.max(viewport.scale, 0.0001);
+    const viewBounds: Bounds = {
+      minX: Math.min(topLeft.x, bottomRight.x) - pad,
+      maxX: Math.max(topLeft.x, bottomRight.x) + pad,
+      minY: Math.min(topLeft.y, bottomRight.y) - pad,
+      maxY: Math.max(topLeft.y, bottomRight.y) + pad,
+    };
+
+    const gripDrag = currentDrag?.kind === "grip" ? currentDrag : null;
+    const gripPreview = gripDrag?.moved ? gripDrag.preview : null;
+
     for (const entity of document.entities) {
       const layer = layerMap.get(entity.layerId);
       if (!layer?.visible) continue;
+      if (gripPreview && gripDrag && entity.id === gripDrag.entityId) continue;
       const isSelected = selected.has(entity.id);
       const isHovered = hoverId() === entity.id;
-      const isMoving = moveDrag?.ids.includes(entity.id) && moveDrag.moved;
+      const isMoving = Boolean(moveDrag?.moved && moveDrag.ids.includes(entity.id));
+      const offset = isMoving ? moveOffset : { x: 0, y: 0 };
+      const bounds = entityBoundsWithHeight(entity, textHeight);
+      if (bounds && !boundsIntersect(offsetBounds(bounds, offset), viewBounds)) continue;
       drawEntityShape(
         ctx,
         entity,
@@ -561,11 +775,27 @@ export function Canvas2D() {
         entity.color || layer.color,
         isSelected,
         isHovered,
+        textHeight,
         isMoving ? moveOffset : undefined,
       );
       if (isSelected) {
         drawHandles(ctx, entity, viewport, size, isMoving ? moveOffset : undefined);
       }
+    }
+
+    if (gripPreview) {
+      const layer = layerMap.get(gripPreview.layerId);
+      drawEntityShape(
+        ctx,
+        gripPreview,
+        viewport,
+        size,
+        gripPreview.color || layer?.color || "#dbe7f3",
+        true,
+        false,
+        textHeight,
+      );
+      drawHandles(ctx, gripPreview, viewport, size);
     }
 
     drawDraft(ctx, viewport, size);
@@ -610,6 +840,14 @@ export function Canvas2D() {
     }
   }
 
+  function requestDraw(): void {
+    if (rafId) return;
+    rafId = requestAnimationFrame(() => {
+      rafId = 0;
+      draw();
+    });
+  }
+
   createEffect(() => {
     cad.doc();
     cad.viewport();
@@ -623,7 +861,7 @@ export function Canvas2D() {
     drag();
     hoverId();
     pointerInside();
-    draw();
+    requestDraw();
   });
 
   onMount(() => {
@@ -674,25 +912,39 @@ export function Canvas2D() {
     keyUpListener = (event: KeyboardEvent) => {
       if (event.code === "Space") spacePressed = false;
     };
+    blurListener = () => {
+      spacePressed = false;
+    };
     window.addEventListener("keydown", keyDownListener);
     window.addEventListener("keyup", keyUpListener);
+    window.addEventListener("blur", blurListener);
   });
 
   onCleanup(() => {
+    if (rafId) cancelAnimationFrame(rafId);
     resizeObserver?.disconnect();
     if (wheelListener && canvasRef) canvasRef.removeEventListener("wheel", wheelListener);
     if (keyDownListener) window.removeEventListener("keydown", keyDownListener);
     if (keyUpListener) window.removeEventListener("keyup", keyUpListener);
+    if (blurListener) window.removeEventListener("blur", blurListener);
   });
 
   function handlePointerDown(event: PointerEvent): void {
     const canvas = canvasRef;
     if (!canvas) return;
+    // Keep keyboard focus on the drawing surface after a click so Delete,
+    // Space-pan and Enter act on the canvas rather than a previously
+    // focused ribbon button.
+    try {
+      canvas.focus({ preventScroll: true });
+    } catch {
+      canvas.focus();
+    }
     const raw = worldPoint(event);
 
     if (event.button === 1 || event.button === 2 || (event.button === 0 && spacePressed)) {
       event.preventDefault();
-      canvas.setPointerCapture(event.pointerId);
+      capturePointer(canvas, event.pointerId);
       setDrag({ kind: "pan", pointerId: event.pointerId });
       return;
     }
@@ -702,6 +954,21 @@ export function Canvas2D() {
 
     if (tool === "select") {
       cad.updatePointer(raw);
+      const grip = event.shiftKey ? null : gripAt(raw);
+      if (grip) {
+        capturePointer(canvas, event.pointerId);
+        setDrag({
+          kind: "grip",
+          pointerId: event.pointerId,
+          entityId: grip.entityId,
+          handleIndex: grip.handleIndex,
+          startWorld: raw,
+          currentWorld: raw,
+          moved: false,
+          preview: null,
+        });
+        return;
+      }
       const hit = entityAt(raw);
       if (event.shiftKey && hit) {
         cad.toggleSelection(hit);
@@ -713,7 +980,7 @@ export function Canvas2D() {
           cad.selectOnly(hit);
           ids = [hit];
         }
-        canvas.setPointerCapture(event.pointerId);
+        capturePointer(canvas, event.pointerId);
         setDrag({
           kind: "move",
           pointerId: event.pointerId,
@@ -724,7 +991,7 @@ export function Canvas2D() {
         });
       } else {
         if (!event.shiftKey) cad.clearSelection();
-        canvas.setPointerCapture(event.pointerId);
+        capturePointer(canvas, event.pointerId);
         setDrag({
           kind: "marquee",
           pointerId: event.pointerId,
@@ -745,11 +1012,7 @@ export function Canvas2D() {
     }
 
     cad.submitPoint(raw);
-    try {
-      canvas.setPointerCapture(event.pointerId);
-    } catch {
-      // Pointer capture is optional for click-only tools.
-    }
+    capturePointer(canvas, event.pointerId);
   }
 
   function handlePointerMove(event: PointerEvent): void {
@@ -761,7 +1024,7 @@ export function Canvas2D() {
       return;
     }
 
-    if (currentDrag?.kind === "marquee") {
+    if (currentDrag?.kind === "marquee" || currentDrag?.kind === "move") {
       const moved =
         currentDrag.moved ||
         distance(raw, currentDrag.startWorld) * cad.viewport().scale > 3;
@@ -769,11 +1032,13 @@ export function Canvas2D() {
       return;
     }
 
-    if (currentDrag?.kind === "move") {
+    if (currentDrag?.kind === "grip") {
       const moved =
         currentDrag.moved ||
         distance(raw, currentDrag.startWorld) * cad.viewport().scale > 3;
-      setDrag({ ...currentDrag, currentWorld: raw, moved });
+      const entity = cad.doc().entities.find((candidate) => candidate.id === currentDrag.entityId);
+      const preview = moved && entity ? applyGrip(entity, currentDrag.handleIndex, raw) : null;
+      setDrag({ ...currentDrag, currentWorld: raw, moved, preview });
       return;
     }
 
@@ -794,11 +1059,13 @@ export function Canvas2D() {
         const currentScreen = worldToScreen(currentDrag.currentWorld, viewport, size);
         const windowMode = currentScreen.x >= startScreen.x;
         const document = cad.doc();
+        const layerMap = layerMapOf(document);
+        const textHeight = textHeightOf(document);
         const ids: string[] = [];
         for (const entity of document.entities) {
-          const layer = document.layers.find((candidate) => candidate.id === entity.layerId);
+          const layer = layerMap.get(entity.layerId);
           if (!layer?.visible) continue;
-          const entityBoundsValue = entityBounds(entity);
+          const entityBoundsValue = entityBoundsWithHeight(entity, textHeight);
           if (!entityBoundsValue) continue;
           if (windowMode) {
             const contained =
@@ -827,6 +1094,10 @@ export function Canvas2D() {
       cad.moveIdsBy(currentDrag.ids, dx, dy);
     }
 
+    if (currentDrag?.kind === "grip" && currentDrag.moved && currentDrag.preview) {
+      cad.updateEntity(currentDrag.preview);
+    }
+
     if (canvas) {
       try {
         if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
@@ -846,6 +1117,7 @@ export function Canvas2D() {
       <canvas
         ref={canvasRef}
         class="cad-canvas"
+        tabIndex={-1}
         data-tool={cad.activeTool()}
         data-dragging={drag()?.kind ?? "none"}
         onPointerDown={handlePointerDown}
@@ -860,7 +1132,7 @@ export function Canvas2D() {
 
       <Show when={cad.doc().entities.length === 0}>
         <div class="canvas-empty-hint">
-          <span>Empty drawing</span>
+          <span>Empty drawing — type a command and press Enter</span>
           <kbd>L</kbd> line
           <kbd>PL</kbd> polyline
           <kbd>C</kbd> circle
@@ -875,7 +1147,7 @@ export function Canvas2D() {
         <button class="icon-button" type="button" title="Zoom out" onClick={() => cad.zoomOut()}>
           <Icon name="zoomOut" size={17} />
         </button>
-        <button class="icon-button" type="button" title="Zoom to extents (F)" onClick={() => cad.zoomFit()}>
+        <button class="icon-button" type="button" title="Zoom to extents" onClick={() => cad.zoomFit()}>
           <Icon name="fit" size={17} />
         </button>
       </div>

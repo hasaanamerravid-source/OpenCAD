@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "OpenCAD",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "identifier": "ai.opencad.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "OpenCAD — Professional Open CAD",
+        "title": "OpenCAD",
         "width": 1600,
         "height": 1000,
         "minWidth": 1120,
@@ -24,14 +24,15 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'",
+      "devCsp": "default-src 'self' 'unsafe-inline' data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://127.0.0.1:1420 http://127.0.0.1:1420 ipc: http://ipc.localhost; img-src 'self' data: blob:; font-src 'self' data:"
     }
   },
   "bundle": {
     "active": true,
     "targets": "all",
     "category": "GraphicsAndDesign",
-    "shortDescription": "Lightweight professional open-source CAD",
+    "shortDescription": "Lightweight open-source 2D CAD",
     "longDescription": "OpenCAD is a local-first, lightweight CAD workbench built with Tauri, SolidJS, and Rust. It supports layered 2D geometry, precision snapping, DXF export, SVG plotting, and an extensible document model.",
     "icon": [
       "icons/32x32.png",

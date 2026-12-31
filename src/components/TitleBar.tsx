@@ -1,7 +1,5 @@
 import { createSignal, For, onCleanup, onMount } from "solid-js";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { cad } from "../stores/cadStore";
-import { isTauri } from "../lib/api";
 import { Icon, type IconName } from "./Icons";
 import { BrandMark } from "./BrandMark";
 import { IconButton } from "./controls";
@@ -21,6 +19,14 @@ interface MenuDefinition {
   label: string;
   items: MenuItem[];
 }
+
+type CadHelpApi = {
+  setAboutOpen?: (open: boolean) => void;
+  setHelpPage?: (page: "commands" | "shortcuts" | "about") => void;
+  closeWindow?: () => void | Promise<void>;
+};
+
+const helpApi = cad as unknown as CadHelpApi;
 
 export function TitleBar() {
   const [openMenu, setOpenMenu] = createSignal<string | null>(null);
@@ -47,6 +53,13 @@ export function TitleBar() {
     setOpenMenu(null);
   }
 
+  function openHelpPage(page: "commands" | "shortcuts" | "about"): void {
+    // The store action switches the page AND opens the right dialog
+    // (help vs. about) atomically. Do not call setShowHelp(true) afterwards:
+    // that setter resets the help page back to "commands".
+    cad.setHelpPage(page);
+  }
+
   const menus = (): MenuDefinition[] => [
     {
       id: "file",
@@ -60,13 +73,7 @@ export function TitleBar() {
         { label: "Export DXF", icon: "dxf", action: () => void cad.exportDrawing("dxf") },
         { label: "Export SVG", icon: "svg", action: () => void cad.exportDrawing("svg") },
         { separator: true },
-        {
-          label: "Close window",
-          action: () => {
-            if (isTauri) void getCurrentWindow().close();
-            else window.close();
-          },
-        },
+        { label: "Close window", action: () => void helpApi.closeWindow?.() },
       ],
     },
     {
@@ -85,14 +92,14 @@ export function TitleBar() {
       id: "draw",
       label: "Draw",
       items: [
-        { label: "Line", shortcut: "L", icon: "line", action: () => cad.setTool("line") },
-        { label: "Polyline", shortcut: "P", icon: "polyline", action: () => cad.setTool("polyline") },
-        { label: "Rectangle", shortcut: "R", icon: "rectangle", action: () => cad.setTool("rectangle") },
-        { label: "Circle", shortcut: "C", icon: "circle", action: () => cad.setTool("circle") },
-        { label: "Arc", shortcut: "A", icon: "arc", action: () => cad.setTool("arc") },
-        { label: "Text", shortcut: "T", icon: "text", action: () => cad.setTool("text") },
+        { label: "Line", icon: "line", action: () => cad.setTool("line") },
+        { label: "Polyline", icon: "polyline", action: () => cad.setTool("polyline") },
+        { label: "Rectangle", icon: "rectangle", action: () => cad.setTool("rectangle") },
+        { label: "Circle", icon: "circle", action: () => cad.setTool("circle") },
+        { label: "Arc", icon: "arc", action: () => cad.setTool("arc") },
+        { label: "Text", icon: "text", action: () => cad.setTool("text") },
         { separator: true },
-        { label: "Erase", shortcut: "E", icon: "erase", action: () => cad.setTool("erase") },
+        { label: "Erase", icon: "erase", action: () => cad.setTool("erase") },
       ],
     },
     {
@@ -101,7 +108,7 @@ export function TitleBar() {
       items: [
         { label: "Zoom in", shortcut: "+", icon: "zoomIn", action: () => cad.zoomIn() },
         { label: "Zoom out", shortcut: "-", icon: "zoomOut", action: () => cad.zoomOut() },
-        { label: "Zoom extents", shortcut: "F", icon: "fit", action: () => cad.zoomFit() },
+        { label: "Zoom extents", icon: "fit", action: () => cad.zoomFit() },
         { separator: true },
         { label: "Grid", shortcut: "F7", icon: "grid", checked: cad.doc().settings.gridEnabled, action: () => cad.toggleSetting("gridEnabled") },
         { label: "Snap", shortcut: "F9", icon: "snap", checked: cad.doc().settings.snapEnabled, action: () => cad.toggleSetting("snapEnabled") },
@@ -116,17 +123,11 @@ export function TitleBar() {
       id: "help",
       label: "Help",
       items: [
-        { label: "Command reference", shortcut: "F1", icon: "help", action: () => cad.setShowHelp(true) },
-        { label: "Keyboard shortcuts", icon: "command", action: () => cad.setShowHelp(true) },
+        { label: "Command reference", shortcut: "F1", icon: "help", action: () => openHelpPage("commands") },
+        { label: "Keyboard shortcuts", icon: "command", action: () => openHelpPage("shortcuts") },
+        { label: "Load demo drawing", icon: "open", action: () => void cad.loadDemo() },
         { separator: true },
-        {
-          label: "About OpenCAD",
-          icon: "info",
-          action: () => {
-            cad.pushMessage("OpenCAD 1.1.0 | Tauri + SolidJS + Rust | MIT License", "success");
-            cad.setShowHelp(true);
-          },
-        },
+        { label: "About OpenCAD", icon: "info", action: () => openHelpPage("about") },
       ],
     },
   ];
@@ -198,7 +199,7 @@ export function TitleBar() {
           />
         </div>
         <IconButton name="save" label="Save (Ctrl+S)" onClick={() => void cad.saveDrawing(false)} />
-        <IconButton name="help" label="Help (F1)" onClick={() => cad.setShowHelp(true)} />
+        <IconButton name="help" label="Command reference (F1)" onClick={() => openHelpPage("commands")} />
       </div>
     </header>
   );

@@ -1,22 +1,18 @@
 # OpenCAD
 
-**A lightweight, local-first, professional open-source CAD workbench.**
+OpenCAD is an AutoCAD-inspired 2D drafting application built with **Tauri 2**, **SolidJS**, **TypeScript**, and **Rust**, using the operating system WebView rather than bundling Chromium/Electron.
 
-OpenCAD is an AutoCAD-inspired 2D drafting application built with **Tauri 2**, **SolidJS**, **TypeScript**, and **Rust**. It is designed to be fast to start, small to distribute, keyboard-first, and easy to extend—without bundling a full Chromium/Electron runtime.
-
-> **Current status:** OpenCAD 1.1 is a working professional **2D drafting workbench**, not yet a complete AutoCAD/BricsCAD replacement. It includes tabbed CAD ribbon panels, drawing and dimension tools, layers, properties, snapping, selection, undo/redo, native save/open, DXF import/export, and SVG plotting. The architecture remains structured for the larger CAD feature set to come.
+> **Current status:** OpenCAD 1.1.1 is a local-first 2D drafting workbench. It supports layered geometry, dimensions, snapping, undo/redo, native save/open with recovery, ASCII DXF import and R12 DXF export, and SVG export in the desktop app. It is not a complete AutoCAD/BricsCAD replacement; see [Known limitations](#known-limitations).
 
 ---
 
-## Why OpenCAD?
+## Design notes
 
-- **Lighter by design** — Tauri uses the operating system WebView and a Rust backend; the initial SolidJS bundle is about **35 KB gzipped**.
-- **Simpler, not less capable** — a dense but understandable ribbon, command line, layer manager, and inspector.
-- **Keyboard-first** — familiar aliases such as `L`, `PL`, `REC`, `C`, `A`, `T`, `D`, `E`, `Z`, and `F`.
-- **CAD-workspace layout** — BricsCAD/AutoCAD-style ribbon tabs, labeled panels, docked command line, layer manager, properties inspector, and dense status bar.
+- **Tauri backend** — the operating system WebView hosts the UI; file I/O, dialogs, and format conversion live in Rust.
+- **Keyboard-first** — command-line aliases such as `L`, `PL`, `REC`, `C`, `A`, `T`, `D`, `E`, `Z`, and `F`.
+- **CAD-workspace layout** — ribbon tabs, labeled panels, docked command line, layer manager, properties inspector, and status bar.
 - **Local-first** — drawings are plain versioned JSON files. No account, telemetry, or cloud service is required.
-- **Open format path** — native `.ocad.json`, DXF import/export for CAD interoperability, and SVG export for plotting/review.
-- **Rust document services** — serialization, native dialogs, file I/O, DXF parsing/generation, and SVG plotting live in the desktop core.
+- **Interchange formats** — native `.ocad.json`, ASCII DXF import/export, and SVG export.
 
 ---
 
@@ -31,8 +27,8 @@ OpenCAD is an AutoCAD-inspired 2D drafting application built with **Tauri 2**, *
 - Shift-click multi-selection and additive marquee selection
 - Drag-to-move selected objects
 - Duplicate and delete selection
-- Undo/redo history
-- Rotate selection from the Properties panel or command line
+- Undo/redo history (view-setting toggles do not enter undo history)
+- Rotate selection around a shared base point from the Properties panel or command line
 
 ### Precision
 
@@ -44,7 +40,9 @@ OpenCAD is an AutoCAD-inspired 2D drafting application built with **Tauri 2**, *
 - Coordinate entry in the command line:
   - Absolute: `120,45`
   - Relative: `@10,20`
-  - Polar relative: `@25<45`
+  - Absolute polar: `25<45`
+  - Relative polar: `@25<45`
+  - Direct distance: `25`
 
 ### Layers and properties
 
@@ -63,12 +61,12 @@ OpenCAD is an AutoCAD-inspired 2D drafting application built with **Tauri 2**, *
 
 ### Files and output
 
-- New/open/save/save-as through native desktop dialogs
-- Versioned `.ocad.json` document format
-- **DXF import** for layers, LINE, LWPOLYLINE/POLYLINE, CIRCLE, ARC, TEXT/MTEXT, and header units
-- **DXF export** with layers, LINE, LWPOLYLINE, CIRCLE, ARC, TEXT, and decomposed DIMENSION geometry
-- **SVG export** with model-space coordinate transform, dimensions, and print-friendly color mapping
-- Browser preview mode can save/open JSON downloads when Tauri APIs are unavailable
+- New/open/save/save-as through non-blocking native desktop dialogs
+- Versioned `.ocad.json` document format with atomic save, `.bak` backup, and startup recovery
+- **DXF import** for layers, LINE, LWPOLYLINE/POLYLINE, CIRCLE, ARC, TEXT/MTEXT, and header units, with a report of skipped entities and warnings
+- **DXF R12 (AC1009) export** with layers, LINE, LWPOLYLINE, CIRCLE, ARC, TEXT, and dimensions decomposed into geometry with arrowheads; colors use ACI
+- **SVG export** with model-space coordinate transform and escaped text
+- Browser preview mode can save/open JSON downloads only; **DXF and SVG export require the desktop app**
 
 ### Workspace
 
@@ -86,9 +84,9 @@ OpenCAD is an AutoCAD-inspired 2D drafting application built with **Tauri 2**, *
 
 ### Requirements
 
-- Node.js 20 or newer
+- Node.js **22 or newer**
 - npm 10 or newer
-- Rust stable 1.77 or newer
+- Rust **1.97 or newer** (the minimum required by the locked dependencies); [`rust-toolchain.toml`](./rust-toolchain.toml) pins **1.100.0** with `rustfmt` and `clippy`
 - Tauri 2 system dependencies for your operating system
 
 On Debian/Ubuntu, the Tauri/Linux dependencies are typically:
@@ -122,32 +120,34 @@ npm run dev
 # Type-check and build the frontend
 npm run build
 
-# Check the Rust core
+# Run frontend unit tests
+npm test
+
+# Check and test the Rust core
 cargo check --manifest-path src-tauri/Cargo.toml
+cargo test --manifest-path src-tauri/Cargo.toml
 
 # Production desktop bundles
 npm run tauri:build
 ```
 
-The first Rust build can take several minutes because Tauri and its dependencies are compiled.
+The first Rust build can take several minutes because Tauri and its dependencies are compiled. A strict Content Security Policy is set in [`src-tauri/tauri.conf.json`](./src-tauri/tauri.conf.json).
 
 ---
 
 ## Basic workflow
 
-1. Launch OpenCAD. A small starter drawing demonstrates the available entity types.
-2. Press **L** and click two points to draw a line.
-3. Press **C**, click a center, then click a radius point.
-4. Press **P**, click several points, and press **Enter** to finish a polyline.
-5. Press **D**, click two extension origins, then click the dimension-line location.
-6. Press **V**, click objects, or drag a selection window.
-7. Edit exact coordinates in the **Properties** panel.
+1. Launch OpenCAD. It opens a blank drawing (the bracket demo is available from the **Help** menu).
+2. Type **`L`** (or `LINE`) and press **Enter** or **Space**, then click two points to draw a line.
+3. Type **`C`** + Enter, click a center, then click a radius point for a circle.
+4. Type **`PL`** + Enter, click several points, and press **Enter** to finish; while drawing, type **`C`** to close or **`U`** to undo the last vertex.
+5. Type **`D`** + Enter, click two extension origins, then click the dimension-line location.
+6. Use the **Select** tool (or `V` + Enter), click objects, or drag a selection window.
+7. Edit exact coordinates in the **Properties** panel; fields only commit when you actually change them.
 8. Open the **Layers** panel to create, color, hide, lock, or rename layers.
-9. Save with **Ctrl+S**, or export with:
-   - `EXPORT DXF`
-   - `EXPORT SVG`
+9. Save with **Ctrl+S**, or export with `EXPORT DXF` / `EXPORT SVG` (desktop app only).
 
-Press **F1** or type `HELP` for the built-in command reference.
+Typing anywhere outside a text field focuses the command line; whole aliases such as `PL` and `REC` resolve to a single command. Press **F1** or type `HELP` for the built-in command reference.
 
 ---
 
@@ -172,41 +172,54 @@ Press **F1** or type `HELP` for the built-in command reference.
 | `LAYER SET Walls` | Make Walls current |
 | `MOVE 10,5` | Move selection by 10 X and 5 Y |
 | `COPY 12,0` | Duplicate selection with an offset |
-| `ROTATE 45` | Rotate selection by 45 degrees |
-| `EXPORT DXF` | Export a DXF file |
-| `EXPORT SVG` | Export an SVG file |
+| `ROTATE 45` | Rotate selection by 45 degrees around the selection center |
+| `ROTATE 45 0,0` | Rotate selection by 45 degrees around a specified base point |
+| `EXPORT DXF` | Export an R12 DXF file (desktop app only) |
+| `EXPORT SVG` | Export an SVG file (desktop app only) |
+
+Point entry accepts `x,y` (absolute), `@dx,dy` (relative), `d<a` (absolute polar), `@d<a` (relative polar), and a bare distance `d`. While drawing a polyline, press `Enter` to finish, `C` to close, or `U` to undo the last vertex; pressing `Enter` on an empty command line repeats the last command.
 
 ---
 
 ## Keyboard shortcuts
 
+Letters are **command aliases**: type them and press **Enter** (for example `L` Enter for Line, `PL` Enter for Polyline). While typing a command, **Space** separates arguments; on an *empty* command line, **Space** acts like Enter (finish the active step or repeat the last command), and holding **Space** while dragging pans the canvas. The following keys work globally without Enter:
+
 | Shortcut | Action |
 | --- | --- |
-| `V` | Select tool |
-| `H` | Pan tool |
-| `L` | Line |
-| `P` | Polyline |
-| `R` | Rectangle |
-| `C` | Circle |
-| `A` | Arc |
-| `T` | Text |
-| `E` | Erase |
-| `F` | Zoom extents |
 | `Ctrl+Z` | Undo |
 | `Ctrl+Y` / `Ctrl+Shift+Z` | Redo |
 | `Ctrl+A` | Select all |
 | `Ctrl+D` | Duplicate |
-| `Delete` | Delete selection |
-| `Ctrl+N/O/S` | New/Open/Save |
-| `F1` | Help |
-| `F3` | Object snap |
-| `F7` | Grid |
-| `F8` | Ortho |
-| `F9` | Snap |
-| `Esc` | Cancel draft/command |
-| `Enter` / double-click | Finish polyline |
+| `Delete` / `Backspace` | Delete selection |
+| `Ctrl+N / O / S` | New / Open / Save (`Ctrl+Shift+S` Save as) |
+| `F1` | Command reference |
+| `F3` | Toggle object snap |
+| `F7` | Toggle grid |
+| `F8` | Toggle ortho |
+| `F9` | Toggle grid snap |
+| `+` / `-` | Zoom in / out |
+| `Esc` | Cancel draft/command or close dialog |
+| `Enter` | Submit command; on empty line finish polyline or repeat last command |
+| `Space` | Empty line: same as Enter; otherwise types an argument separator |
+| Hold `Space` + drag | Pan the canvas |
+| Double-click / `Enter` | Finish a polyline |
 
-Middle-mouse or right-mouse drag pans from any tool. The mouse wheel zooms around the cursor.
+While a command is active, `C` closes a polyline and `U` removes its last vertex. Middle-mouse or right-mouse drag pans from any tool; hold `Space` and drag to pan. The mouse wheel zooms around the cursor.
+
+### DXF validation
+
+Exported DXF is checked with [ezdxf](https://ezdxf.mozman.at/) in CI (`scripts/audit_dxf.py`) and must report **0 errors and 0 fixes**. You can run the same check locally:
+
+```bash
+OCAD_DUMP_DXF=/tmp/opencad-r12.dxf \
+  cargo test --manifest-path src-tauri/Cargo.toml \
+  dump_sample_dxf_for_external_validation -- --nocapture
+pip install ezdxf
+python scripts/audit_dxf.py /tmp/opencad-r12.dxf
+```
+
+A manual open test in AutoCAD or the free ODA File Converter is still recommended before exchanging production drawings.
 
 ---
 
@@ -270,14 +283,24 @@ Supported entity discriminators are:
 
 ---
 
-## Roadmap toward production CAD parity
+## Known limitations
 
-The 1.1 architecture is intended to support these next milestones:
+- **DXF export is R12 only (AC1009):** colors use AutoCAD Color Index (ACI), not RGB; dimensions are exported as exploded line/arrow geometry rather than associative `DIMENSION` entities.
+- **No DWG support:** DWG files cannot be read or written.
+- **No blocks or layouts:** named blocks, attributes, hatch, paper-space layouts, and plot/viewport workflows are not implemented.
+- **Browser preview:** `npm run dev` can open and save JSON drawings only; DXF and SVG export require the Tauri desktop app.
+- **Platforms:** only the Linux desktop build has been verified locally. Windows and macOS bundles produced by the release workflow are unsigned.
+
+See [CHANGELOG.md](./CHANGELOG.md) for release notes and [SECURITY.md](./SECURITY.md) for supported versions and vulnerability reporting.
+
+## Roadmap (not yet implemented)
+
+Possible next milestones:
 
 1. **Editing depth**
    - Grip editing
    - Trim, extend, offset, fillet, chamfer
-   - Move/copy/rotate with interactive base-point prompts
+   - Interactive base-point prompts for move/copy
    - Mirror, scale, stretch, array
 2. **Annotation**
    - Dimension styles, radial/diameter/angular dimensions

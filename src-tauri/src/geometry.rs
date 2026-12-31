@@ -86,9 +86,9 @@ pub fn dimension_geometry(
         .unwrap_or_else(|| format_dimension_value(length));
     if length < 1e-9 {
         return DimensionGeometry {
-            d1: dim_line.clone(),
-            d2: dim_line.clone(),
-            mid: dim_line.clone(),
+            d1: *dim_line,
+            d2: *dim_line,
+            mid: *dim_line,
             label,
         };
     }
@@ -113,20 +113,29 @@ pub fn dimension_geometry(
 }
 
 pub fn entity_bounds(entity: &Entity) -> Option<Bounds> {
+    entity_bounds_with_text_height(entity, 10.0)
+}
+
+pub fn entity_bounds_with_text_height(entity: &Entity, text_height: f64) -> Option<Bounds> {
     let mut bounds: Option<Bounds> = None;
-    let include = |bounds: &mut Option<Bounds>, p: &Point| match bounds.as_mut() {
-        Some(existing) => existing.include_point(p),
-        None => *bounds = Some(Bounds::new(p.x, p.y)),
+    let mut include = |p: &Point| {
+        if !p.x.is_finite() || !p.y.is_finite() {
+            return;
+        }
+        match bounds.as_mut() {
+            Some(existing) => existing.include_point(p),
+            None => bounds = Some(Bounds::new(p.x, p.y)),
+        }
     };
 
     match entity {
         Entity::Line { start, end, .. } => {
-            include(&mut bounds, start);
-            include(&mut bounds, end);
+            include(start);
+            include(end);
         }
         Entity::Polyline { points, .. } => {
             for point in points {
-                include(&mut bounds, point);
+                include(point);
             }
         }
         Entity::Circle { center, radius, .. } => {
@@ -145,7 +154,7 @@ pub fn entity_bounds(entity: &Entity) -> Option<Bounds> {
             ..
         } => {
             for point in arc_points(center, *radius, *start_angle, *sweep_angle, 72) {
-                include(&mut bounds, &point);
+                include(&point);
             }
         }
         Entity::Dimension {
@@ -156,22 +165,23 @@ pub fn entity_bounds(entity: &Entity) -> Option<Bounds> {
             ..
         } => {
             let dim = dimension_geometry(start, end, dim_line, text.as_deref());
-            let text_width = dim.label.chars().count().max(1) as f64 * 6.0;
+            let height = text_height.max(0.1);
+            let text_width = dim.label.chars().count().max(1) as f64 * height * 0.62;
             let text_points = [
                 Point {
-                    x: dim.mid.x - text_width / 2.0,
-                    y: dim.mid.y - 10.0,
+                    x: dim.mid.x - text_width / 2.0 - height * 0.3,
+                    y: dim.mid.y - height * 0.9,
                 },
                 Point {
-                    x: dim.mid.x + text_width / 2.0,
-                    y: dim.mid.y + 10.0,
+                    x: dim.mid.x + text_width / 2.0 + height * 0.3,
+                    y: dim.mid.y + height * 0.9,
                 },
             ];
             for point in [start, end, &dim.d1, &dim.d2]
                 .into_iter()
                 .chain(text_points.iter())
             {
-                include(&mut bounds, point);
+                include(point);
             }
         }
         Entity::Text {
@@ -181,7 +191,7 @@ pub fn entity_bounds(entity: &Entity) -> Option<Bounds> {
             rotation,
             ..
         } => {
-            let width = content.chars().count().max(1) as f64 * height * 0.58;
+            let width = content.chars().count().max(1) as f64 * height * 0.62;
             let text_height = height * 1.25;
             let cos = rotation.cos();
             let sin = rotation.sin();
@@ -195,7 +205,7 @@ pub fn entity_bounds(entity: &Entity) -> Option<Bounds> {
                     x: position.x + lx * cos - ly * sin,
                     y: position.y + lx * sin + ly * cos,
                 };
-                include(&mut bounds, &point);
+                include(&point);
             }
         }
     }
@@ -204,9 +214,13 @@ pub fn entity_bounds(entity: &Entity) -> Option<Bounds> {
 }
 
 pub fn document_bounds(entities: &[Entity]) -> Option<Bounds> {
+    document_bounds_with_text_height(entities, 10.0)
+}
+
+pub fn document_bounds_with_text_height(entities: &[Entity], text_height: f64) -> Option<Bounds> {
     let mut result: Option<Bounds> = None;
     for entity in entities {
-        let Some(entity_bounds) = entity_bounds(entity) else {
+        let Some(entity_bounds) = entity_bounds_with_text_height(entity, text_height) else {
             continue;
         };
         match result.as_mut() {

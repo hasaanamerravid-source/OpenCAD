@@ -89,6 +89,8 @@ export interface DocumentSettings {
   orthoEnabled: boolean;
   polarEnabled: boolean;
   showLineWeights: boolean;
+  /** World-space height used for dimension text by canvas, bounds, hit test and exports. */
+  textHeight: number;
 }
 
 export interface CadDocument {
@@ -163,8 +165,18 @@ export interface FileResult {
   path: string;
 }
 
+export interface ImportReport {
+  skipped: Array<{ entityType: string; count: number }>;
+  warnings: string[];
+}
+
 export interface OpenFileResult extends FileResult {
   document: CadDocument;
+  importReport?: ImportReport | null;
 }
 
 export interface SaveFileResult extends FileResult {}
+
+declare global {
+  const __APP_VERSION__: string;
+}

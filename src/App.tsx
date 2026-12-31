@@ -1,4 +1,5 @@
 import { onCleanup, onMount, Show } from "solid-js";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { TitleBar } from "./components/TitleBar";
 import { Toolbar } from "./components/Toolbar";
 import { LayerPanel } from "./components/LayerPanel";
@@ -9,22 +10,46 @@ import { StatusBar } from "./components/StatusBar";
 import { HelpDialog } from "./components/HelpDialog";
 import { cad } from "./stores/cadStore";
 import { isEditableTarget } from "./lib/keyboard";
+import { isTauri } from "./lib/api";
 
 export default function App() {
+  let unlistenClose: (() => void) | undefined;
+  let beforeUnloadHandler: ((event: BeforeUnloadEvent) => void) | undefined;
+
+  function isInteractiveControl(target: EventTarget | null): boolean {
+    return (
+      target instanceof HTMLButtonElement ||
+      target instanceof HTMLAnchorElement ||
+      (target instanceof HTMLElement && target.getAttribute("role") === "button")
+    );
+  }
+
   function handleKeyDown(event: KeyboardEvent): void {
     const modifier = event.ctrlKey || event.metaKey;
     const key = event.key.toLowerCase();
     const editable = isEditableTarget(event.target);
+    const dialogOpen = cad.showHelp() || cad.aboutOpen();
 
-    // Text fields own typing, undo/redo, select-all, and copy. Only global
-    // file shortcuts are allowed to pass through from a focused field.
+    // Modal dialogs own the keyboard. Only Escape/F1 close them; every other
+    // shortcut (including single-key tool aliases) is suppressed.
+    if (dialogOpen) {
+      if (event.key === "Escape" || event.key === "F1") {
+        event.preventDefault();
+        cad.setShowHelp(false);
+        cad.setAboutOpen(false);
+      }
+      return;
+    }
+
+    // Text fields and the command line handle their own typing. Only global
+    // file shortcuts pass through from a focused field.
     if (editable) {
       if (modifier && key === "s") {
         event.preventDefault();
         void cad.saveDrawing(event.shiftKey);
       } else if (event.key === "F1") {
         event.preventDefault();
-        cad.setShowHelp(true);
+        cad.setHelpPage("commands");
       }
       return;
     }
@@ -71,7 +96,7 @@ export default function App() {
 
     if (event.key === "F1") {
       event.preventDefault();
-      cad.setShowHelp(true);
+      cad.setHelpPage("commands");
       return;
     }
     if (event.key === "F3") {
@@ -95,6 +120,7 @@ export default function App() {
       return;
     }
     if (event.key === "Escape") {
+      event.preventDefault();
       cad.escapeCommand();
       return;
     }
@@ -103,76 +129,108 @@ export default function App() {
       cad.deleteSelection();
       return;
     }
-    if (event.key === "Enter") {
-      const target = event.target;
-      if (
-        cad.draft()?.tool === "polyline" &&
-        !(target instanceof HTMLButtonElement) &&
-        !(target instanceof HTMLInputElement) &&
-        !(target instanceof HTMLTextAreaElement)
-      ) {
-        event.preventDefault();
-        cad.finishPolyline(false);
+
+    // Let a focused button handle Enter/Space natively (avoids double actions).
+    if (event.key === "Enter" && !isInteractiveControl(event.target)) {
+      event.preventDefault();
+      // If a command was typed but focus moved to the canvas, submit that
+      // text; otherwise empty Enter finishes the active step or repeats.
+      const draft = cad.commandDraft();
+      if (draft.trim()) {
+        cad.setCommandDraft("");
+        void cad.executeCommand(draft);
+      } else {
+        void cad.executeCommand("");
       }
       return;
     }
 
-    if (event.repeat) return;
-    switch (key) {
-      case "v":
-        cad.setTool("select");
-        break;
-      case "h":
-        cad.setTool("pan");
-        break;
-      case "l":
-        cad.setTool("line");
-        break;
-      case "p":
-        cad.setTool("polyline");
-        break;
-      case "r":
-        cad.setTool("rectangle");
-        break;
-      case "c":
-        cad.setTool("circle");
-        break;
-      case "a":
-        cad.setTool("arc");
-        break;
-      case "t":
-        cad.setTool("text");
-        break;
-      case "d":
-        cad.setTool("dimension");
-        break;
-      case "e":
-        cad.setTool("erase");
-        break;
-      case "f":
-        cad.zoomFit();
-        break;
-      case "=":
-      case "+":
-        cad.zoomIn();
-        break;
-      case "-":
-      case "_":
-        cad.zoomOut();
-        break;
-      case "?":
-        cad.setShowHelp(true);
-        break;
+    if (event.key === "+" || event.key === "=") {
+      event.preventDefault();
+      cad.zoomIn();
+      return;
+    }
+    if (event.key === "-" || event.key === "_") {
+      event.preventDefault();
+      cad.zoomOut();
+      return;
+    }
+
+    // Space is reserved: the canvas uses hold-Space-drag to pan, a focused
+    // button activates natively, and the command input handles empty-Space
+    // as submit. It must never be appended to the draft or steal focus here.
+    if (event.key === " " || event.code === "Space") {
+      return;
+    }
+
+    // Every other printable key is typing intended for the command line.
+    // Whole tokens (PL, REC, …) are resolved by the command engine, so the
+    // old single-key switch can no longer split aliases into two commands.
+    if (!event.altKey && event.key.length === 1) {
+      event.preventDefault();
+      cad.setCommandDraft(cad.commandDraft() + event.key);
+      cad.focusCommandLine();
+      requestAnimationFrame(() => {
+        const input = cad.commandTarget();
+        if (input) {
+          input.focus();
+          const end = input.value.length;
+          try {
+            input.setSelectionRange(end, end);
+          } catch {
+            // Some input types do not support selection ranges.
+          }
+        }
+      });
     }
   }
 
   onMount(() => {
     void cad.initializeApp();
     window.addEventListener("keydown", handleKeyDown);
+
+    // Browser tab close / reload guard. Browsers only allow a generic prompt.
+    beforeUnloadHandler = (event: BeforeUnloadEvent) => {
+      if (cad.dirty()) {
+        event.preventDefault();
+        event.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", beforeUnloadHandler);
+
+    // Native window close: intercept, run the Save/Discard/Cancel guard once,
+    // then allow the close on the second event via the `allowed` flag.
+    if (isTauri) {
+      let allowed = false;
+      void getCurrentWindow()
+        .onCloseRequested((event) => {
+          if (allowed) return;
+          event.preventDefault();
+          void (async () => {
+            const canClose = await cad.confirmUnsaved("close OpenCAD");
+            if (canClose) {
+              allowed = true;
+              try {
+                await getCurrentWindow().close();
+              } catch {
+                allowed = false;
+              }
+            }
+          })();
+        })
+        .then((unlisten) => {
+          unlistenClose = unlisten;
+        })
+        .catch(() => {
+          // Window API unavailable (e.g. browser preview); beforeunload covers it.
+        });
+    }
   });
 
   onCleanup(() => {
     window.removeEventListener("keydown", handleKeyDown);
+    if (beforeUnloadHandler) window.removeEventListener("beforeunload", beforeUnloadHandler);
+    unlistenClose?.();
   });
 
   return (

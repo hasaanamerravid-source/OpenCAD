@@ -25,9 +25,16 @@ export function computeFitViewport(
   document: CadDocument,
   size: Size,
   padding = 96,
+  textHeight?: number,
 ): Viewport {
-  const bounds: Bounds | null = documentBounds(document.entities);
-  if (!bounds || document.entities.length === 0) {
+  const visibleLayerIds = new Set(
+    document.layers.filter((layer) => layer.visible).map((layer) => layer.id),
+  );
+  const visibleEntities = document.entities.filter((entity) =>
+    visibleLayerIds.has(entity.layerId),
+  );
+  const bounds: Bounds | null = documentBounds(visibleEntities, textHeight);
+  if (!bounds || visibleEntities.length === 0) {
     return { scale: 1, center: { x: 160, y: 110 } };
   }
 

@@ -1,15 +1,77 @@
-import { createEffect, createSignal, For } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, onMount } from "solid-js";
 import { cad } from "../stores/cadStore";
 import { Icon } from "./Icons";
 
+type RotationState = {
+  awaitingBasePoint?: boolean;
+  needsBasePoint?: boolean;
+  step?: string;
+  phase?: string;
+  command?: string;
+  basePoint?: unknown;
+};
+
+type CadCommandApi = {
+  aboutOpen?: () => boolean;
+  focusCommandLine?: () => void;
+  registerCommandInput?: (focus: () => void) => void | (() => void);
+  registerCommandTarget?: (element: HTMLInputElement | null) => void;
+  setCommandInput?: (element: HTMLInputElement | null) => void;
+  setCommandTarget?: (element: HTMLInputElement | null) => void;
+  rotationState?: () => RotationState | string | null;
+  rotateState?: () => RotationState | string | null;
+  rotationDraft?: () => RotationState | string | null;
+  commandState?: () => RotationState | string | null;
+  activeCommand?: () => RotationState | string | null;
+};
+
+const commandApi = cad as unknown as CadCommandApi;
+
+function rotateBasePointActive(): boolean {
+  const getters = [
+    commandApi.rotationState,
+    commandApi.rotateState,
+    commandApi.rotationDraft,
+    commandApi.commandState,
+    commandApi.activeCommand,
+  ];
+  for (const getter of getters) {
+    if (typeof getter !== "function") continue;
+    let state: RotationState | string | null | undefined;
+    try {
+      state = getter();
+    } catch {
+      continue;
+    }
+    if (!state) continue;
+    if (typeof state === "string") {
+      if (/base\s*point/i.test(state)) return true;
+      continue;
+    }
+    if (state.awaitingBasePoint || state.needsBasePoint) return true;
+    if (state.step === "basePoint" || state.phase === "basePoint") return true;
+    if (
+      typeof state.command === "string" &&
+      state.command.toUpperCase().startsWith("ROTATE") &&
+      state.basePoint === undefined
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function promptText(): string {
+  if (rotateBasePointActive()) return "ROTATE: base point";
   const tool = cad.activeTool();
   const draft = cad.draft();
   switch (tool) {
     case "line":
       return draft?.points.length ? "LINE: next point" : "LINE: first point";
     case "polyline":
-      return draft?.points.length ? "PLINE: next point / Enter finish" : "PLINE: first point";
+      return draft?.points.length
+        ? "PLINE: next point / Close / Undo / Enter"
+        : "PLINE: first point / Enter to finish";
     case "rectangle":
       return draft?.points.length ? "RECT: opposite corner" : "RECT: first corner";
     case "circle":
@@ -34,9 +96,10 @@ function promptText(): string {
 }
 
 export function CommandLine() {
-  const [value, setValue] = createSignal("");
   const [history, setHistory] = createSignal<string[]>([]);
   const [historyIndex, setHistoryIndex] = createSignal(-1);
+  const value = cad.commandDraft;
+  const setValue = cad.setCommandDraft;
   let inputRef: HTMLInputElement | undefined;
   let logRef: HTMLDivElement | undefined;
 
@@ -45,12 +108,22 @@ export function CommandLine() {
     if (logRef) logRef.scrollTop = logRef.scrollHeight;
   });
 
+  onMount(() => {
+    // Register the input so the global key handler can focus it. We do not
+    // steal focus on canvas click: that would break Delete and space-pan.
+    commandApi.registerCommandTarget?.(inputRef ?? null);
+    onCleanup(() => {
+      commandApi.registerCommandTarget?.(null);
+    });
+  });
+
   async function submit(event?: Event): Promise<void> {
     event?.preventDefault();
     const command = value();
-    if (!command.trim()) return;
-    setHistory((current) => [...current, command].slice(-100));
-    setHistoryIndex(-1);
+    if (command.trim()) {
+      setHistory((current) => [...current, command].slice(-100));
+      setHistoryIndex(-1);
+    }
     setValue("");
     await cad.executeCommand(command);
     inputRef?.focus();
@@ -111,16 +184,22 @@ export function CommandLine() {
         <Icon name="command" size={16} class="command-icon" />
         <input
           ref={inputRef}
+          id="command-input"
+          data-command-input="true"
           type="text"
           class="command-input"
           value={value()}
           spellcheck={false}
           autocomplete="off"
-          placeholder="Type command, alias, or x,y coordinate — HELP for all commands"
+          placeholder="Type a command or coordinates — Enter runs; on an empty line Enter or Space repeats/finishes"
           aria-label="Command input"
           onInput={(event) => setValue(event.currentTarget.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter") {
+              event.preventDefault();
+              void submit();
+            } else if (event.key === " " && value().trim() === "") {
+              // Space acts as Enter on an empty command line (repeat/finish).
               event.preventDefault();
               void submit();
             } else if (event.key === "ArrowUp") {
@@ -135,9 +214,6 @@ export function CommandLine() {
             }
           }}
         />
-        <button class="btn small primary command-run" type="submit">
-          Run
-        </button>
       </form>
     </section>
   );

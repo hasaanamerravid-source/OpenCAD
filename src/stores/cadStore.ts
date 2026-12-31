@@ -1,43 +1,58 @@
 import { createSignal } from "solid-js";
 import type {
+  Bounds,
   CadDocument,
   ChatMessage,
   DocumentSettings,
   DraftState,
   Entity,
+  ImportReport,
   Layer,
+  OpenFileResult,
   Point,
   SnapResult,
   ToolId,
   Viewport,
 } from "../types/cad";
 import {
+  DEFAULT_LAYER_ID,
   addEntity as addEntityOp,
   addLayer as addLayerOp,
   createDefaultDocument,
   createLayer,
   createStarterDocument,
-  deleteLayer as deleteLayerOp,
+  defaultSettings,
   deleteEntities as deleteEntitiesOp,
+  deleteLayer as deleteLayerOp,
   duplicateEntities as duplicateEntitiesOp,
+  isProtectedLayer,
+  layerNameExists,
   moveEntities as moveEntitiesOp,
   renameDocument as renameDocumentOp,
   replaceEntities as replaceEntitiesOp,
   replaceEntity as replaceEntityOp,
   rotateEntities as rotateEntitiesOp,
+  scaleDocumentGeometry,
+  selectionBounds,
+  uniqueLayerName,
   updateLayer as updateLayerOp,
-  updateSettings as updateSettingsOp,
 } from "../lib/documentOps";
 import {
   arcFromThreePoints,
+  boundsCenter,
   createArc,
   createCircle,
   createDimension,
   createLine,
   createPolyline,
   createText,
+  degreesToRadians,
   distance,
+  formatNumber,
+  parseCoordinateInput,
+  parseNumber,
   uid,
+  type CoordinateParseResult,
 } from "../lib/geometry";
 import { orthoPoint, snapPoint } from "../lib/snap";
 import {
@@ -45,20 +60,92 @@ import {
   panViewportByScreen,
   zoomAroundScreenPoint,
 } from "../lib/viewport";
-import { cadApi, type AppInfo } from "../lib/api";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { cadApi, isTauri, type AppInfo } from "../lib/api";
+
+export type HelpPage = "commands" | "shortcuts" | "about";
 
 type BooleanSetting = {
   [K in keyof DocumentSettings]: DocumentSettings[K] extends boolean ? K : never;
 }[keyof DocumentSettings];
 
-const initialDocument = createStarterDocument();
+type CommandHandler = (args: string[], raw: string) => void | Promise<void>;
+
+const UNIT_TO_MM: Record<CadDocument["units"], number> = {
+  mm: 1,
+  cm: 10,
+  m: 1000,
+  in: 25.4,
+  ft: 304.8,
+};
+
+const SETTING_LABELS: Record<keyof DocumentSettings, string> = {
+  units: "Units",
+  gridEnabled: "Grid",
+  gridSpacing: "Grid spacing",
+  snapEnabled: "Snap",
+  snapSpacing: "Snap spacing",
+  objectSnapEnabled: "Object snap",
+  orthoEnabled: "Ortho",
+  polarEnabled: "Polar",
+  showLineWeights: "Line weights",
+  textHeight: "Text height",
+};
+
+const BOOLEAN_MESSAGES: Record<BooleanSetting, [string, string]> = {
+  gridEnabled: ["Grid on", "Grid off"],
+  snapEnabled: ["Snap on", "Snap off"],
+  objectSnapEnabled: ["Object snap on", "Object snap off"],
+  orthoEnabled: ["Ortho on", "Ortho off"],
+  polarEnabled: ["Polar on", "Polar off"],
+  showLineWeights: ["Line weights on", "Line weights off"],
+};
+
+function contentKey(document: CadDocument): string {
+  // View settings (including textHeight) and modifiedAt must never affect dirty state.
+  return JSON.stringify({
+    id: document.id,
+    name: document.name,
+    format: document.format,
+    version: document.version,
+    units: document.units,
+    createdAt: document.createdAt,
+    layers: document.layers,
+    entities: document.entities,
+    metadata: document.metadata,
+  });
+}
+
+function normalizeDocument(input: CadDocument): CadDocument {
+  const settings: DocumentSettings = {
+    ...defaultSettings(),
+    ...input.settings,
+  };
+  if (
+    typeof input.settings?.textHeight !== "number" ||
+    !Number.isFinite(input.settings.textHeight) ||
+    input.settings.textHeight <= 0
+  ) {
+    settings.textHeight = 10;
+  }
+  return {
+    ...input,
+    units: settings.units ?? input.units,
+    settings,
+    metadata: input.metadata ?? {},
+  };
+}
+
+const initialDocument = createDefaultDocument();
 
 const [doc, setDoc] = createSignal<CadDocument>(initialDocument);
 const [past, setPast] = createSignal<CadDocument[]>([]);
 const [future, setFuture] = createSignal<CadDocument[]>([]);
 const [selectedIds, setSelectedIds] = createSignal<string[]>([]);
 const [activeTool, setActiveTool] = createSignal<ToolId>("select");
-const [activeLayerId, setActiveLayerId] = createSignal<string>(initialDocument.layers[0].id);
+const [activeLayerId, setActiveLayerId] = createSignal<string>(
+  initialDocument.layers[0].id,
+);
 const [viewport, setViewport] = createSignal<Viewport>(
   computeFitViewport(initialDocument, { width: 1280, height: 760 }),
 );
@@ -67,13 +154,20 @@ const [cursorWorld, setCursorWorld] = createSignal<Point | null>(null);
 const [snapResult, setSnapResult] = createSignal<SnapResult | null>(null);
 const [draft, setDraft] = createSignal<DraftState | null>(null);
 const [filePath, setFilePath] = createSignal<string | null>(null);
+const [savedContentKey, setSavedContentKey] = createSignal<string | null>(
+  contentKey(initialDocument),
+);
 const [dirty, setDirty] = createSignal(false);
 const [busy, setBusy] = createSignal(false);
 const compactWorkspace = typeof window !== "undefined" && window.innerWidth < 1280;
-const [showHelp, setShowHelp] = createSignal(false);
+const [showHelp, setShowHelpSignal] = createSignal(false);
+const [aboutOpen, setAboutOpenSignal] = createSignal(false);
+const [helpPage, setHelpPageSignal] = createSignal<HelpPage>("commands");
 const [leftPanelOpen, setLeftPanelOpen] = createSignal(!compactWorkspace);
 const [rightPanelOpen, setRightPanelOpen] = createSignal(!compactWorkspace);
 const [appInfo, setAppInfo] = createSignal<AppInfo | null>(null);
+const [commandTarget, setCommandTarget] = createSignal<HTMLInputElement | null>(null);
+const [commandDraft, setCommandDraft] = createSignal("");
 const [messages, setMessages] = createSignal<ChatMessage[]>([
   {
     id: uid("msg"),
@@ -83,6 +177,8 @@ const [messages, setMessages] = createSignal<ChatMessage[]>([
   },
 ]);
 
+let lastCommand: string | null = null;
+
 function pushMessage(text: string, kind: ChatMessage["kind"] = "info"): void {
   setMessages((current) => [
     ...current.slice(-249),
@@ -90,33 +186,143 @@ function pushMessage(text: string, kind: ChatMessage["kind"] = "info"): void {
   ]);
 }
 
-function pruneSelection(next: CadDocument): void {
-  const valid = new Set(next.entities.map((entity) => entity.id));
-  setSelectedIds((current) => current.filter((id) => valid.has(id)));
+function syncDirty(): void {
+  const saved = savedContentKey();
+  setDirty(saved !== null && contentKey(doc()) !== saved);
 }
 
-function commit(next: CadDocument, message?: string, kind: ChatMessage["kind"] = "success"): void {
+function layerMapFor(document: CadDocument): Map<string, Layer> {
+  return new Map(document.layers.map((layer) => [layer.id, layer]));
+}
+
+/** Removes selections for deleted, hidden or locked entities. */
+function pruneSelection(next: CadDocument): void {
+  const layerById = layerMapFor(next);
+  const selectable = new Set(
+    next.entities
+      .filter((entity) => {
+        const layer = layerById.get(entity.layerId);
+        return layer?.visible !== false && !layer?.locked;
+      })
+      .map((entity) => entity.id),
+  );
+  setSelectedIds((current) => {
+    const kept = current.filter((id) => selectable.has(id));
+    return kept.length === current.length ? current : kept;
+  });
+}
+
+function repairActiveLayer(next: CadDocument): void {
+  const current = activeLayerId();
+  if (!next.layers.some((layer) => layer.id === current)) {
+    setActiveLayerId(next.layers[0]?.id ?? DEFAULT_LAYER_ID);
+  }
+}
+
+function commit(
+  next: CadDocument,
+  message?: string,
+  kind: ChatMessage["kind"] = "success",
+): void {
   const current = doc();
   if (next === current) return;
   setPast((history) => [...history, current].slice(-120));
   setDoc(next);
   setFuture([]);
-  setDirty(true);
+  syncDirty();
   pruneSelection(next);
   if (message) pushMessage(message, kind);
 }
 
+function applyViewSettings(
+  patch: Partial<DocumentSettings>,
+  message?: string,
+): void {
+  const current = doc();
+  setDoc({ ...current, settings: { ...current.settings, ...patch } });
+  if (message) pushMessage(message, "info");
+}
+
 function resetWorkspace(next: CadDocument, path: string | null): void {
-  setDoc(next);
+  const normalized = normalizeDocument(next);
+  setDoc(normalized);
   setPast([]);
   setFuture([]);
   setSelectedIds([]);
   setDraft(null);
   setSnapResult(null);
   setFilePath(path);
+  setSavedContentKey(contentKey(normalized));
   setDirty(false);
-  setActiveLayerId(next.layers[0]?.id ?? "layer_0");
-  setViewport(computeFitViewport(next, canvasSize()));
+  setActiveLayerId(normalized.layers[0]?.id ?? DEFAULT_LAYER_ID);
+  setViewport(
+    computeFitViewport(normalized, canvasSize(), 96, normalized.settings.textHeight),
+  );
+}
+
+function setShowHelp(value: boolean): void {
+  setShowHelpSignal(value);
+  if (value) {
+    setAboutOpenSignal(false);
+    setHelpPageSignal("commands");
+  }
+}
+
+function setAboutOpen(value: boolean): void {
+  setAboutOpenSignal(value);
+  if (value) setShowHelpSignal(false);
+}
+
+function setHelpPage(page: HelpPage): void {
+  setHelpPageSignal(page);
+  if (page === "about") {
+    setAboutOpenSignal(true);
+    setShowHelpSignal(false);
+  } else {
+    setShowHelpSignal(true);
+    setAboutOpenSignal(false);
+  }
+}
+
+function registerCommandTarget(element: HTMLInputElement | null): void {
+  setCommandTarget(element);
+}
+
+function focusCommandLine(): void {
+  commandTarget()?.focus();
+}
+
+const viewSettings = (): DocumentSettings => doc().settings;
+
+function reportImportResult(result: OpenFileResult): void {
+  const report: ImportReport | null | undefined = result.importReport;
+  if (!report) return;
+  let skippedTotal = 0;
+  for (const item of report.skipped ?? []) {
+    skippedTotal += item.count;
+    pushMessage(
+      `Skipped ${item.count} unsupported ${item.entityType} object${item.count === 1 ? "" : "s"}.`,
+      "warning",
+    );
+  }
+  if (skippedTotal === 0 && (report.skipped?.length ?? 0) > 0) {
+    pushMessage("Skipped unsupported objects.", "warning");
+  }
+  for (const warning of report.warnings ?? []) {
+    pushMessage(warning, "warning");
+  }
+}
+
+function applyOpenResult(result: OpenFileResult): void {
+  const isDxf = result.path.toLowerCase().endsWith(".dxf");
+  resetWorkspace(result.document, isDxf ? null : result.path);
+  reportImportResult(result);
+  pushMessage(
+    isDxf
+      ? `Imported ${result.document.entities.length} objects from DXF. Save as OpenCAD JSON to keep changes.`
+      : `Opened ${result.path}`,
+    "success",
+  );
 }
 
 async function initializeApp(): Promise<void> {
@@ -124,6 +330,39 @@ async function initializeApp(): Promise<void> {
     setAppInfo(await cadApi.appInfo());
   } catch (error) {
     pushMessage(`Application info unavailable: ${String(error)}`, "warning");
+  }
+  try {
+    if (await cadApi.hasRecovery()) {
+      const restore = await cadApi.confirm(
+        "A drawing was recovered from a previous session. Restore it?",
+        "Recover drawing",
+      );
+      if (restore) {
+        const result = await cadApi.loadRecovery();
+        if (result) {
+          applyOpenResult(result);
+        } else {
+          await cadApi.discardRecovery().catch(() => {});
+        }
+      } else {
+        await cadApi.discardRecovery().catch(() => {});
+      }
+    }
+  } catch (error) {
+    pushMessage(
+      `Recovery check failed: ${error instanceof Error ? error.message : String(error)}`,
+      "warning",
+    );
+  }
+
+  // Timed crash-recovery autosave: only writes the recovery copy while the
+  // drawing is dirty, never the user's chosen file.
+  if (isTauri && typeof window !== "undefined") {
+    window.setInterval(() => {
+      if (dirty() && !busy()) {
+        void cadApi.autosaveDocument(doc()).catch(() => {});
+      }
+    }, 30_000);
   }
 }
 
@@ -136,7 +375,8 @@ function undo(): void {
   setPast((history) => history.slice(0, -1));
   setFuture((history) => [doc(), ...history].slice(0, 120));
   setDoc(previous);
-  setDirty(true);
+  repairActiveLayer(previous);
+  syncDirty();
   pruneSelection(previous);
   pushMessage("Undo.", "info");
 }
@@ -150,7 +390,8 @@ function redo(): void {
   setFuture((history) => history.slice(1));
   setPast((history) => [...history, doc()].slice(-120));
   setDoc(next);
-  setDirty(true);
+  repairActiveLayer(next);
+  syncDirty();
   pruneSelection(next);
   pushMessage("Redo.", "info");
 }
@@ -167,13 +408,17 @@ function toggleSelection(id: string): void {
 
 function setSelection(ids: string[]): void {
   setSelectedIds([...new Set(ids)]);
+  pruneSelection(doc());
 }
 
 function selectAll(): void {
-  const layerById = new Map(doc().layers.map((layer) => [layer.id, layer]));
+  const layerById = layerMapFor(doc());
   setSelectedIds(
     doc()
-      .entities.filter((entity) => layerById.get(entity.layerId)?.visible !== false)
+      .entities.filter((entity) => {
+        const layer = layerById.get(entity.layerId);
+        return layer?.visible !== false && !layer?.locked;
+      })
       .map((entity) => entity.id),
   );
 }
@@ -184,12 +429,12 @@ function clearSelection(): void {
 
 function editableIds(ids: string[]): string[] {
   const currentDoc = doc();
-  const lockedLayerIds = new Set(
-    currentDoc.layers.filter((layer) => layer.locked).map((layer) => layer.id),
-  );
+  const layerById = layerMapFor(currentDoc);
+  const entityById = new Map(currentDoc.entities.map((entity) => [entity.id, entity]));
   return ids.filter((id) => {
-    const entity = currentDoc.entities.find((candidate) => candidate.id === id);
-    return Boolean(entity && !lockedLayerIds.has(entity.layerId));
+    const entity = entityById.get(id);
+    const layer = entity ? layerById.get(entity.layerId) : undefined;
+    return Boolean(entity && layer && !layer.locked);
   });
 }
 
@@ -223,21 +468,25 @@ function deleteSelection(): void {
   deleteEntitiesByIds(ids);
 }
 
-function duplicateSelection(offset: Point = { x: 14, y: 14 }): void {
-  const ids = selectedIds();
-  if (!ids.length) {
-    pushMessage("Select objects to duplicate.", "warning");
-    return;
-  }
+function duplicateIds(ids: string[], offset: Point): string[] | null {
   const allowed = editableIds(ids);
   if (!allowed.length) {
     pushMessage("Objects are on locked layers.", "warning");
-    return;
+    return null;
   }
   reportLockedObjects(allowed, ids.length);
   const result = duplicateEntitiesOp(doc(), allowed, offset);
   commit(result.document, `Duplicated ${allowed.length} object${allowed.length === 1 ? "" : "s"}.`);
-  setSelectedIds(result.newIds);
+  return result.newIds;
+}
+
+function duplicateSelection(offset: Point = { x: 14, y: 14 }): void {
+  if (!selectedIds().length) {
+    pushMessage("Select objects to duplicate.", "warning");
+    return;
+  }
+  const newIds = duplicateIds(selectedIds(), offset);
+  if (newIds) setSelectedIds(newIds);
 }
 
 function moveSelectionBy(dx: number, dy: number): void {
@@ -263,20 +512,28 @@ function moveIdsBy(ids: string[], dx: number, dy: number): void {
   );
 }
 
-function rotateSelectionByDegrees(degrees: number): void {
-  const ids = selectedIds();
-  if (!ids.length) {
-    pushMessage("Select objects before rotating.", "warning");
-    return;
-  }
+function rotateIdsByDegrees(ids: string[], degrees: number, origin?: Point): void {
   const allowed = editableIds(ids);
   if (!allowed.length) {
     pushMessage("Objects are on locked layers.", "warning");
     return;
   }
   reportLockedObjects(allowed, ids.length);
-  const radians = (degrees * Math.PI) / 180;
-  commit(rotateEntitiesOp(doc(), allowed, radians), `Rotated selection ${degrees}°.`);
+  const bounds = selectionBounds(doc(), allowed);
+  const center = origin ?? (bounds ? boundsCenter(bounds) : { x: 0, y: 0 });
+  commit(
+    rotateEntitiesOp(doc(), allowed, degreesToRadians(degrees), center),
+    `Rotated ${allowed.length} object${allowed.length === 1 ? "" : "s"} ${degrees}°.`,
+  );
+}
+
+function rotateSelectionByDegrees(degrees: number, origin?: Point): void {
+  const ids = selectedIds();
+  if (!ids.length) {
+    pushMessage("Select objects before rotating.", "warning");
+    return;
+  }
+  rotateIdsByDegrees(ids, degrees, origin);
 }
 
 function updateEntity(entity: Entity): void {
@@ -304,7 +561,9 @@ function updateEntities(entities: Entity[], message = "Selection properties upda
 }
 
 function renameDocument(name: string): void {
-  commit(renameDocumentOp(doc(), name), "Document renamed.", "info");
+  const trimmed = name.trim();
+  if (!trimmed || trimmed === doc().name) return;
+  commit(renameDocumentOp(doc(), trimmed), "Document renamed.", "info");
 }
 
 function activeLayer(): Layer | undefined {
@@ -320,22 +579,40 @@ function setActiveLayer(id: string): void {
 }
 
 function addLayer(name?: string): Layer {
+  const base = name?.trim() || `Layer ${doc().layers.length}`;
+  const unique = uniqueLayerName(doc(), base);
   const count = doc().layers.length;
   const palette = ["#58a6ff", "#2dd4bf", "#fbbf24", "#fb7185", "#a78bfa", "#34d399", "#f97316"];
-  const layer = createLayer(name?.trim() || `Layer ${count}`, palette[count % palette.length]);
+  const layer = createLayer(unique, palette[count % palette.length]);
   commit(addLayerOp(doc(), layer), `Layer “${layer.name}” created.`);
   setActiveLayerId(layer.id);
   return layer;
 }
 
 function updateLayer(layer: Layer): void {
-  commit(updateLayerOp(doc(), layer), `Layer “${layer.name}” updated.`, "info");
+  const existing = doc().layers.find((candidate) => candidate.id === layer.id);
+  if (!existing) return;
+  const name = layer.name.trim();
+  if (!name) {
+    pushMessage("Layer name cannot be empty.", "error");
+    return;
+  }
+  if (isProtectedLayer(existing) && name !== existing.name) {
+    pushMessage("Layer 0 cannot be renamed.", "error");
+    return;
+  }
+  if (layerNameExists(doc(), name, layer.id)) {
+    pushMessage(`Layer “${name}” already exists.`, "error");
+    return;
+  }
+  commit(updateLayerOp(doc(), { ...layer, name }), `Layer “${name}” updated.`, "info");
+  pruneSelection(doc());
 }
 
 function deleteLayer(id: string): void {
   const layer = doc().layers.find((candidate) => candidate.id === id);
   if (!layer) return;
-  if (id === "layer_0" || layer.name === "0") {
+  if (isProtectedLayer(layer)) {
     pushMessage("Layer 0 cannot be deleted.", "error");
     return;
   }
@@ -345,7 +622,8 @@ function deleteLayer(id: string): void {
     return;
   }
   commit(deleteLayerOp(doc(), id), `Layer “${layer.name}” deleted.`);
-  if (activeLayerId() === id) setActiveLayerId(doc().layers[0]?.id ?? "layer_0");
+  repairActiveLayer(doc());
+  pruneSelection(doc());
 }
 
 function toggleLayerVisible(id: string): void {
@@ -360,29 +638,51 @@ function toggleLayerLock(id: string): void {
 
 function toggleSetting(key: BooleanSetting): void {
   const current = doc().settings[key];
-  commit(
-    updateSettingsOp(doc(), { [key]: !current } as Partial<DocumentSettings>),
-    `${key} ${!current ? "enabled" : "disabled"}.`,
-    "info",
-  );
+  const message = BOOLEAN_MESSAGES[key][current ? 1 : 0];
+  applyViewSettings({ [key]: !current } as Partial<DocumentSettings>, message);
 }
 
 function setSettingValue<K extends keyof DocumentSettings>(
   key: K,
   value: DocumentSettings[K],
 ): void {
-  commit(updateSettingsOp(doc(), { [key]: value }), `${key} updated.`, "info");
+  if (key === "units") {
+    void setUnits(value as CadDocument["units"]);
+    return;
+  }
+  let message: string;
+  if (typeof value === "boolean" && key in BOOLEAN_MESSAGES) {
+    message = BOOLEAN_MESSAGES[key as BooleanSetting][value ? 0 : 1];
+  } else if (typeof value === "number") {
+    message = `${SETTING_LABELS[key]} ${formatNumber(value)}`;
+  } else {
+    message = `${SETTING_LABELS[key]} updated.`;
+  }
+  applyViewSettings({ [key]: value } as Partial<DocumentSettings>, message);
 }
 
-function setUnits(units: CadDocument["units"]): void {
+async function setUnits(units: CadDocument["units"]): Promise<void> {
   const current = doc();
+  if (current.units === units) return;
+  const shouldScale = await cadApi.confirm(
+    `Scale existing geometry from ${current.units} to ${units}?`,
+    "Change drawing units",
+  );
+  let next: CadDocument = {
+    ...current,
+    units,
+    settings: { ...current.settings, units },
+    modifiedAt: new Date().toISOString(),
+  };
+  if (shouldScale) {
+    const factor = UNIT_TO_MM[current.units] / UNIT_TO_MM[units];
+    next = scaleDocumentGeometry(next, factor);
+  }
   commit(
-    {
-      ...current,
-      units,
-      settings: { ...current.settings, units },
-    },
-    `Units set to ${units}.`,
+    next,
+    shouldScale
+      ? `Units set to ${units}; geometry scaled.`
+      : `Units set to ${units}; coordinates unchanged.`,
     "info",
   );
 }
@@ -391,7 +691,7 @@ const toolPrompts: Record<ToolId, string> = {
   select: "Select objects or enter a command.",
   pan: "Drag to pan.",
   line: "LINE: specify first point.",
-  polyline: "PLINE: specify first point. Enter finishes.",
+  polyline: "PLINE: specify first point. Enter finishes, C closes, U removes the last vertex.",
   rectangle: "RECTANG: specify first corner.",
   circle: "CIRCLE: specify center.",
   arc: "ARC: specify start, through point, end.",
@@ -408,8 +708,9 @@ function setTool(tool: ToolId): void {
 }
 
 function escapeCommand(): void {
-  if (showHelp()) {
+  if (showHelp() || aboutOpen()) {
     setShowHelp(false);
+    setAboutOpen(false);
     return;
   }
   if (draft()) {
@@ -453,6 +754,7 @@ function updatePointer(raw: Point): Point {
     snapSpacing: settings.snapSpacing,
     snapEnabled: settings.snapEnabled,
     aperture,
+    textHeight: settings.textHeight,
   });
   setSnapResult(result.kind === "none" ? null : result);
 
@@ -460,6 +762,7 @@ function updatePointer(raw: Point): Point {
   const currentDraft = draft();
   if (
     settings.orthoEnabled &&
+    result.kind === "none" &&
     currentDraft &&
     (activeTool() === "line" || activeTool() === "polyline") &&
     currentDraft.points.length > 0
@@ -505,6 +808,8 @@ function submitPoint(inputPoint: Point, exact = false): void {
   }
 
   if (tool === "polyline") {
+    const last = currentDraft?.points.at(-1);
+    if (last && distance(last, point) < 1e-7) return;
     if (!currentDraft || currentDraft.tool !== "polyline") {
       setDraft({ tool: "polyline", points: [{ ...point }], cursor: { ...point } });
     } else {
@@ -606,6 +911,7 @@ function submitPoint(inputPoint: Point, exact = false): void {
 
   if (tool === "text") {
     const entity = createText(point, "TEXT", layerId);
+    entity.height = currentDoc.settings.textHeight;
     commit(addEntityOp(currentDoc, entity), "Text added.");
     setSelectedIds([entity.id]);
     setDraft(null);
@@ -663,7 +969,7 @@ function zoomOut(): void {
 }
 
 function zoomFit(): void {
-  setViewport(computeFitViewport(doc(), canvasSize()));
+  setViewport(computeFitViewport(doc(), canvasSize(), 96, doc().settings.textHeight));
   pushMessage("Zoom extents.", "info");
 }
 
@@ -679,26 +985,45 @@ function setCanvasSize(size: { width: number; height: number }): void {
   );
 }
 
+async function confirmUnsaved(action: string): Promise<boolean> {
+  if (!dirty()) return true;
+  const choice = await cadApi.askUnsaved(action);
+  if (choice === "Cancel") return false;
+  if (choice === "Discard") {
+    // The user explicitly abandoned the unsaved work; do not offer the
+    // crash-recovery copy of it on the next launch.
+    await cadApi.discardRecovery().catch(() => {});
+    return true;
+  }
+  return saveDrawing(false);
+}
+
 async function newDrawing(): Promise<void> {
-  if (dirty() && !window.confirm("Create a new drawing? Unsaved changes will be lost.")) return;
+  if (busy()) return;
+  if (!(await confirmUnsaved("create a new drawing"))) return;
   resetWorkspace(createDefaultDocument(), null);
+  // The Rust side remembers the last save target; a new drawing must not
+  // silently overwrite the previous file on Ctrl+S.
+  await cadApi.clearSavePath().catch(() => {});
   pushMessage("New blank drawing created.", "success");
 }
 
+async function loadDemo(): Promise<void> {
+  if (busy()) return;
+  if (!(await confirmUnsaved("load the demo drawing"))) return;
+  resetWorkspace(createStarterDocument(), null);
+  await cadApi.clearSavePath().catch(() => {});
+  pushMessage("Demo bracket drawing loaded. Use File ▸ New for a blank drawing.", "success");
+}
+
 async function openDrawing(): Promise<void> {
-  if (dirty() && !window.confirm("Open another drawing? Unsaved changes will be lost.")) return;
+  if (busy()) return;
+  if (!(await confirmUnsaved("open another drawing"))) return;
   setBusy(true);
   try {
     const result = await cadApi.openDocument();
     if (!result) return;
-    const isDxf = result.path.toLowerCase().endsWith(".dxf");
-    resetWorkspace(result.document, isDxf ? null : result.path);
-    pushMessage(
-      isDxf
-        ? `Imported ${result.document.entities.length} objects from DXF. Save as OpenCAD JSON to keep changes.`
-        : `Opened ${result.path}`,
-      "success",
-    );
+    applyOpenResult(result);
   } catch (error) {
     pushMessage(`Open failed: ${error instanceof Error ? error.message : String(error)}`, "error");
   } finally {
@@ -706,293 +1031,371 @@ async function openDrawing(): Promise<void> {
   }
 }
 
-async function saveDrawing(saveAs = false): Promise<void> {
-  if (busy()) return;
+async function saveDrawing(saveAs = false): Promise<boolean> {
+  if (busy()) return false;
   setBusy(true);
   try {
-    const result = await cadApi.saveDocument(doc(), saveAs ? null : filePath());
+    const result = await cadApi.saveDocument(doc(), saveAs);
     if (!result) {
       pushMessage("Save cancelled.", "info");
-      return;
+      return false;
     }
     setFilePath(result.path);
+    setSavedContentKey(contentKey(doc()));
     setDirty(false);
+    // The explicit file is now the durable copy; the crash-recovery copy is
+    // only meant for sessions that end without a successful save.
+    await cadApi.discardRecovery().catch(() => {});
     pushMessage(`Saved ${result.path}`, "success");
+    return true;
   } catch (error) {
     pushMessage(`Save failed: ${error instanceof Error ? error.message : String(error)}`, "error");
+    return false;
   } finally {
     setBusy(false);
   }
 }
 
-async function exportDrawing(format: "dxf" | "svg"): Promise<void> {
-  if (busy()) return;
+async function exportDrawing(format: "dxf" | "svg"): Promise<boolean> {
+  if (busy()) return false;
   setBusy(true);
   try {
     const result = await cadApi.exportDocument(doc(), format);
     if (!result) {
       pushMessage("Export cancelled.", "info");
-      return;
+      return false;
     }
     pushMessage(`${format.toUpperCase()} export written to ${result.path}`, "success");
+    return true;
   } catch (error) {
     pushMessage(`Export failed: ${error instanceof Error ? error.message : String(error)}`, "error");
+    return false;
   } finally {
     setBusy(false);
   }
 }
 
-function parseCoordinate(input: string): Point | null {
-  const trimmed = input.trim();
-  const relative = trimmed.startsWith("@");
-  let body = relative ? trimmed.slice(1) : trimmed;
-
-  const polar = body.match(/^([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?)\s*<\s*([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?)$/);
-  if (polar) {
-    const distanceValue = Number(polar[1]);
-    const angle = (Number(polar[2]) * Math.PI) / 180;
-    const reference =
-      draft()?.points.at(-1) ?? draft()?.cursor ?? cursorWorld() ?? { x: 0, y: 0 };
-    return {
-      x: reference.x + Math.cos(angle) * distanceValue,
-      y: reference.y + Math.sin(angle) * distanceValue,
-    };
+async function closeWindow(): Promise<void> {
+  if (isTauri) {
+    // The window's onCloseRequested handler (registered in App) owns the
+    // unsaved-work guard, so this only initiates the native close request.
+    try {
+      await getCurrentWindow().close();
+    } catch (error) {
+      pushMessage(`Close failed: ${error instanceof Error ? error.message : String(error)}`, "error");
+    }
+    return;
   }
-
-  if (!body.includes(",")) return null;
-  body = body.replace(/,/g, " ");
-  const parts = body.split(/\s+/).filter(Boolean);
-  if (parts.length !== 2) return null;
-  const x = Number(parts[0]);
-  const y = Number(parts[1]);
-  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
-  if (!relative) return { x, y };
-  const reference =
-    draft()?.points.at(-1) ?? draft()?.cursor ?? cursorWorld() ?? { x: 0, y: 0 };
-  return { x: reference.x + x, y: reference.y + y };
+  if (await confirmUnsaved("close OpenCAD")) {
+    window.close();
+  }
 }
 
-function parseNumberArgs(args: string[]): number[] {
-  return args
-    .flatMap((arg) => arg.split(","))
-    .map((value) => Number(value))
-    .filter((value) => Number.isFinite(value));
+function draftingReference(): Point {
+  const current = draft();
+  return current?.points.at(-1) ?? current?.cursor ?? cursorWorld() ?? { x: 0, y: 0 };
+}
+
+function selectionReference(): Point {
+  const bounds: Bounds | null = selectionBounds(doc(), selectedIds());
+  return bounds ? boundsCenter(bounds) : cursorWorld() ?? { x: 0, y: 0 };
+}
+
+function parseCommandCoordinate(input: string): CoordinateParseResult | null {
+  return parseCoordinateInput(input, draftingReference(), cursorWorld());
+}
+
+/** Parses a displacement for MOVE/COPY: `@dx,dy` uses the selection centre as reference. */
+function parseDisplacement(input: string, reference: Point): Point | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("@") || trimmed.includes("<")) {
+    const parsed = parseCoordinateInput(trimmed, reference, cursorWorld());
+    return parsed ? { x: parsed.point.x - reference.x, y: parsed.point.y - reference.y } : null;
+  }
+  const parts = trimmed.split(/[,\s]+/).filter(Boolean);
+  if (parts.length === 2) {
+    const x = parseNumber(parts[0]);
+    const y = parseNumber(parts[1]);
+    return x !== null && y !== null ? { x, y } : null;
+  }
+  if (parts.length === 1) {
+    const x = parseNumber(parts[0]);
+    return x !== null ? { x, y: 0 } : null;
+  }
+  return null;
+}
+
+const commandHandlers: Record<string, CommandHandler> = {
+  NEW: async () => { await newDrawing(); },
+  OPEN: async () => { await openDrawing(); },
+  SAVE: async () => { await saveDrawing(false); },
+  SAVEAS: async () => { await saveDrawing(true); },
+  EXPORT: async (args) => {
+    const format = (args[0] ?? "").toLowerCase();
+    if (format === "dxf" || format === "svg") await exportDrawing(format);
+    else pushMessage("Usage: EXPORT DXF | EXPORT SVG", "warning");
+  },
+  DXF: async () => { await exportDrawing("dxf"); },
+  SVG: async () => { await exportDrawing("svg"); },
+  UNDO: () => { undo(); },
+  U: () => { undo(); },
+  REDO: () => { redo(); },
+  LINE: () => { setTool("line"); },
+  L: () => { setTool("line"); },
+  PLINE: () => { setTool("polyline"); },
+  PL: () => { setTool("polyline"); },
+  P: () => { setTool("polyline"); },
+  RECTANGLE: () => { setTool("rectangle"); },
+  RECT: () => { setTool("rectangle"); },
+  REC: () => { setTool("rectangle"); },
+  R: () => { setTool("rectangle"); },
+  CIRCLE: () => { setTool("circle"); },
+  C: () => { setTool("circle"); },
+  ARC: () => { setTool("arc"); },
+  A: () => { setTool("arc"); },
+  TEXT: () => { setTool("text"); },
+  MTEXT: () => { setTool("text"); },
+  T: () => { setTool("text"); },
+  DIMLINEAR: () => { setTool("dimension"); },
+  DIM: () => { setTool("dimension"); },
+  DLI: () => { setTool("dimension"); },
+  D: () => { setTool("dimension"); },
+  PAN: () => { setTool("pan"); },
+  H: () => { setTool("pan"); },
+  ERASE: () => { if (selectedIds().length) deleteSelection(); else setTool("erase"); },
+  E: () => { if (selectedIds().length) deleteSelection(); else setTool("erase"); },
+  DELETE: () => { deleteSelection(); },
+  DEL: () => { deleteSelection(); },
+  SELECT: () => { setTool("select"); },
+  SEL: () => { setTool("select"); },
+  V: () => { setTool("select"); },
+  SELECTALL: () => { selectAll(); },
+  ALL: () => { selectAll(); },
+  MOVE: (args) => {
+    const displacement = parseDisplacement(args.join(" "), selectionReference());
+    if (!displacement) {
+      pushMessage("Usage: MOVE @dx,dy — or drag selected objects with the mouse.", "warning");
+      return;
+    }
+    moveSelectionBy(displacement.x, displacement.y);
+  },
+  M: (args) => { commandHandlers.MOVE(args, "MOVE"); },
+  COPY: (args) => {
+    const displacement = parseDisplacement(args.join(" "), selectionReference());
+    duplicateSelection(displacement ?? undefined);
+  },
+  CO: (args) => { commandHandlers.COPY(args, "COPY"); },
+  CP: (args) => { commandHandlers.COPY(args, "COPY"); },
+  ROTATE: (args) => {
+    const degrees = args[0] !== undefined ? parseNumber(args[0].replace(/°$/, "")) : null;
+    if (degrees === null) {
+      pushMessage("Usage: ROTATE <degrees> [base point] [COPY]", "warning");
+      return;
+    }
+    const pointTokens: string[] = [];
+    let copy = false;
+    for (const token of args.slice(1)) {
+      const upper = token.toUpperCase();
+      if (upper === "C" || upper === "COPY") copy = true;
+      else pointTokens.push(token);
+    }
+    const originText = pointTokens.join(" ").trim();
+    let origin: Point | undefined;
+    if (originText) {
+      const parsed = parseCoordinateInput(
+        originText,
+        selectionReference(),
+        cursorWorld(),
+      );
+      if (!parsed) {
+        pushMessage("Could not read the rotation base point. Usage: ROTATE <degrees> [x,y | @dx,dy] [COPY]", "warning");
+        return;
+      }
+      origin = parsed.point;
+    }
+    if (copy) {
+      if (!selectedIds().length) {
+        pushMessage("Select objects before rotating.", "warning");
+        return;
+      }
+      const newIds = duplicateIds(selectedIds(), { x: 0, y: 0 });
+      if (!newIds) return;
+      rotateIdsByDegrees(newIds, degrees, origin);
+      setSelectedIds(newIds);
+      pushMessage(`Rotated copy ${degrees}°.`, "success");
+    } else {
+      rotateSelectionByDegrees(degrees, origin);
+    }
+  },
+  RO: (args) => { commandHandlers.ROTATE(args, "ROTATE"); },
+  ZOOM: (args) => {
+    const mode = (args[0] ?? "E").toUpperCase();
+    if (mode === "E" || mode === "EXTENTS" || mode === "A" || mode === "ALL") zoomFit();
+    else if (mode === "I" || mode === "IN") zoomIn();
+    else if (mode === "O" || mode === "OUT") zoomOut();
+    else {
+      const factor = parseNumber(mode);
+      if (factor !== null && factor > 0) zoomBy(factor);
+      else pushMessage("Usage: ZOOM E | I | O | <factor>", "warning");
+    }
+  },
+  Z: (args) => { commandHandlers.ZOOM(args, "ZOOM"); },
+  GRID: (args) => {
+    const value = args[0]?.toLowerCase();
+    if (!value) toggleSetting("gridEnabled");
+    else if (value === "on") setSettingValue("gridEnabled", true);
+    else if (value === "off") setSettingValue("gridEnabled", false);
+    else {
+      const spacing = parseNumber(value);
+      if (spacing !== null && spacing > 0) {
+        applyViewSettings({ gridSpacing: spacing, gridEnabled: true }, `Grid spacing ${formatNumber(spacing)}`);
+      } else pushMessage("Usage: GRID [ON|OFF|<spacing>]", "warning");
+    }
+  },
+  SNAP: (args) => {
+    const value = args[0]?.toLowerCase();
+    if (!value) toggleSetting("snapEnabled");
+    else if (value === "on") setSettingValue("snapEnabled", true);
+    else if (value === "off") setSettingValue("snapEnabled", false);
+    else {
+      const spacing = parseNumber(value);
+      if (spacing !== null && spacing > 0) {
+        applyViewSettings({ snapSpacing: spacing, snapEnabled: true }, `Snap spacing ${formatNumber(spacing)}`);
+      } else pushMessage("Usage: SNAP [ON|OFF|<spacing>]", "warning");
+    }
+  },
+  ORTHO: (args) => {
+    if (args[0]?.toLowerCase() === "on") setSettingValue("orthoEnabled", true);
+    else if (args[0]?.toLowerCase() === "off") setSettingValue("orthoEnabled", false);
+    else toggleSetting("orthoEnabled");
+  },
+  OSNAP: (args) => {
+    if (args[0]?.toLowerCase() === "on") setSettingValue("objectSnapEnabled", true);
+    else if (args[0]?.toLowerCase() === "off") setSettingValue("objectSnapEnabled", false);
+    else toggleSetting("objectSnapEnabled");
+  },
+  POLAR: (args) => {
+    if (args[0]?.toLowerCase() === "on") setSettingValue("polarEnabled", true);
+    else if (args[0]?.toLowerCase() === "off") setSettingValue("polarEnabled", false);
+    else toggleSetting("polarEnabled");
+  },
+  LINEWEIGHTS: () => { toggleSetting("showLineWeights"); },
+  TEXTHEIGHT: (args) => {
+    const height = args[0] !== undefined ? parseNumber(args[0]) : null;
+    if (height !== null && height > 0) setSettingValue("textHeight", height);
+    else pushMessage("Usage: TEXTHEIGHT <height>", "warning");
+  },
+  LAYER: (args) => {
+    const sub = args[0]?.toUpperCase();
+    const name = args.slice(1).join(" ").trim();
+    const findLayer = () =>
+      doc().layers.find((candidate) => candidate.name.toLowerCase() === name.toLowerCase());
+    if (!sub) {
+      setLeftPanelOpen(true);
+      pushMessage("Layer manager opened.", "info");
+    } else if (sub === "NEW" || sub === "ADD") {
+      addLayer(name || undefined);
+    } else if (sub === "SET" || sub === "CURRENT") {
+      const layer = findLayer();
+      if (layer) setActiveLayer(layer.id);
+      else pushMessage(`Layer '${name}' not found.`, "error");
+    } else if (sub === "ON" || sub === "OFF") {
+      const layer = findLayer();
+      if (!layer) pushMessage(`Layer '${name}' not found.`, "error");
+      else {
+        const visible = sub === "ON";
+        if (layer.visible !== visible) updateLayer({ ...layer, visible });
+      }
+    } else if (sub === "LOCK" || sub === "UNLOCK") {
+      const layer = findLayer();
+      if (!layer) pushMessage(`Layer '${name}' not found.`, "error");
+      else {
+        const locked = sub === "LOCK";
+        if (layer.locked !== locked) updateLayer({ ...layer, locked });
+      }
+    } else {
+      pushMessage("Usage: LAYER NEW <name> | SET <name> | ON/OFF <name> | LOCK/UNLOCK <name>", "warning");
+    }
+  },
+  LA: (args) => { commandHandlers.LAYER(args, "LAYER"); },
+  DEMO: async () => { await loadDemo(); },
+  DEMODRAWING: async () => { await loadDemo(); },
+  HELP: () => { setHelpPage("commands"); },
+  "?": () => { setHelpPage("commands"); },
+  SHORTCUTS: () => { setHelpPage("shortcuts"); },
+  ABOUT: () => { setAboutOpen(true); },
+  CLEAR: () => { setMessages([]); },
+  CLS: () => { setMessages([]); },
+};
+
+async function executeNamedCommand(command: string, args: string[]): Promise<void> {
+  const handler = commandHandlers[command];
+  if (handler) await handler(args, command);
 }
 
 async function executeCommand(rawInput: string): Promise<void> {
   const input = rawInput.trim();
-  if (!input) return;
-  pushMessage(input, "command");
-
-  const coordinate = parseCoordinate(input);
-  if (coordinate && activeTool() !== "select" && activeTool() !== "pan" && activeTool() !== "erase") {
-    submitPoint(coordinate, true);
+  if (!input) {
+    if (draft()) {
+      finishActiveCommand();
+      return;
+    }
+    if (lastCommand) {
+      pushMessage(lastCommand, "command");
+      await executeNamedCommand(lastCommand, []);
+      return;
+    }
+    pushMessage("Enter a command or click the canvas.", "info");
     return;
   }
+  pushMessage(input, "command");
 
-  const tokens = input.replace(/,/g, " ").trim().split(/\s+/);
+  const currentDraft = draft();
+  if (currentDraft?.tool === "polyline") {
+    const option = input.toUpperCase();
+    if (option === "C" || option === "CLOSE") {
+      finishPolyline(true);
+      return;
+    }
+    if (option === "U" || option === "UNDO") {
+      const points = currentDraft.points.slice(0, -1);
+      if (!points.length) {
+        setDraft(null);
+        pushMessage("Polyline draft cleared.", "info");
+      } else {
+        setDraft({
+          ...currentDraft,
+          points,
+          cursor: points[points.length - 1],
+        });
+        pushMessage("Last polyline vertex removed.", "info");
+      }
+      return;
+    }
+  }
+
+  // Whole-token command lookup: "PL" resolves to PLINE, never to P followed by L.
+  const tokens = input.split(/\s+/);
   const command = tokens[0].toUpperCase();
   const args = tokens.slice(1);
 
-  switch (command) {
-    case "NEW":
-      await newDrawing();
-      return;
-    case "OPEN":
-      await openDrawing();
-      return;
-    case "SAVE":
-      await saveDrawing(false);
-      return;
-    case "SAVEAS":
-      await saveDrawing(true);
-      return;
-    case "EXPORT": {
-      const format = (args[0] ?? "").toLowerCase();
-      if (format === "dxf" || format === "svg") await exportDrawing(format);
-      else pushMessage("Usage: EXPORT DXF | EXPORT SVG", "warning");
+  if (isDraftingTool(activeTool())) {
+    const coordinate = parseCommandCoordinate(input);
+    if (coordinate) {
+      submitPoint(coordinate.point, true);
       return;
     }
-    case "DXF":
-      await exportDrawing("dxf");
-      return;
-    case "SVG":
-      await exportDrawing("svg");
-      return;
-    case "UNDO":
-    case "U":
-      undo();
-      return;
-    case "REDO":
-      redo();
-      return;
-    case "LINE":
-    case "L":
-      setTool("line");
-      return;
-    case "PLINE":
-    case "PL":
-      setTool("polyline");
-      return;
-    case "RECTANGLE":
-    case "RECT":
-    case "REC":
-      setTool("rectangle");
-      return;
-    case "CIRCLE":
-    case "C":
-      setTool("circle");
-      return;
-    case "ARC":
-    case "A":
-      setTool("arc");
-      return;
-    case "TEXT":
-    case "MTEXT":
-    case "T":
-      setTool("text");
-      return;
-    case "DIMLINEAR":
-    case "DIM":
-    case "DLI":
-    case "D":
-      setTool("dimension");
-      return;
-    case "PAN":
-      setTool("pan");
-      return;
-    case "ERASE":
-    case "E":
-      if (selectedIds().length) deleteSelection();
-      else setTool("erase");
-      return;
-    case "DELETE":
-    case "DEL":
-      deleteSelection();
-      return;
-    case "SELECT":
-    case "SEL":
-    case "V":
-      setTool("select");
-      return;
-    case "SELECTALL":
-    case "ALL":
-      selectAll();
-      return;
-    case "MOVE":
-    case "M": {
-      const values = parseNumberArgs(args);
-      if (values.length >= 2) moveSelectionBy(values[0], values[1]);
-      else pushMessage("Usage: MOVE <dx>,<dy> — or drag selected objects with the mouse.", "warning");
-      return;
-    }
-    case "COPY":
-    case "CO":
-    case "CP": {
-      const values = parseNumberArgs(args);
-      duplicateSelection(values.length >= 2 ? { x: values[0], y: values[1] } : undefined);
-      return;
-    }
-    case "ROTATE":
-    case "RO": {
-      const values = parseNumberArgs(args);
-      if (values.length >= 1) rotateSelectionByDegrees(values[0]);
-      else pushMessage("Usage: ROTATE <degrees>", "warning");
-      return;
-    }
-    case "ZOOM":
-    case "Z": {
-      const mode = (args[0] ?? "E").toUpperCase();
-      if (mode === "E" || mode === "EXTENTS" || mode === "A" || mode === "ALL") zoomFit();
-      else if (mode === "I" || mode === "IN") zoomIn();
-      else if (mode === "O" || mode === "OUT") zoomOut();
-      else {
-        const factor = Number(mode);
-        if (Number.isFinite(factor) && factor > 0) zoomBy(factor);
-        else pushMessage("Usage: ZOOM E | I | O | <factor>", "warning");
-      }
-      return;
-    }
-    case "GRID": {
-      const value = args[0]?.toLowerCase();
-      if (!value) toggleSetting("gridEnabled");
-      else if (value === "on") setSettingValue("gridEnabled", true);
-      else if (value === "off") setSettingValue("gridEnabled", false);
-      else {
-        const spacing = Number(value);
-        if (Number.isFinite(spacing) && spacing > 0) {
-          setSettingValue("gridSpacing", spacing);
-          setSettingValue("gridEnabled", true);
-        } else pushMessage("Usage: GRID [ON|OFF|<spacing>]", "warning");
-      }
-      return;
-    }
-    case "SNAP": {
-      const value = args[0]?.toLowerCase();
-      if (!value) toggleSetting("snapEnabled");
-      else if (value === "on") setSettingValue("snapEnabled", true);
-      else if (value === "off") setSettingValue("snapEnabled", false);
-      else {
-        const spacing = Number(value);
-        if (Number.isFinite(spacing) && spacing > 0) {
-          setSettingValue("snapSpacing", spacing);
-          setSettingValue("snapEnabled", true);
-        } else pushMessage("Usage: SNAP [ON|OFF|<spacing>]", "warning");
-      }
-      return;
-    }
-    case "ORTHO":
-      if (args[0]?.toLowerCase() === "on") setSettingValue("orthoEnabled", true);
-      else if (args[0]?.toLowerCase() === "off") setSettingValue("orthoEnabled", false);
-      else toggleSetting("orthoEnabled");
-      return;
-    case "OSNAP":
-      toggleSetting("objectSnapEnabled");
-      return;
-    case "LAYER": {
-      const sub = args[0]?.toUpperCase();
-      const name = args.slice(1).join(" ").trim();
-      const findLayer = () =>
-        doc().layers.find((candidate) => candidate.name.toLowerCase() === name.toLowerCase());
-      if (!sub) {
-        setLeftPanelOpen(true);
-        pushMessage("Layer manager opened.", "info");
-      } else if (sub === "NEW" || sub === "ADD") {
-        addLayer(name || undefined);
-      } else if (sub === "SET" || sub === "CURRENT") {
-        const layer = findLayer();
-        if (layer) setActiveLayer(layer.id);
-        else pushMessage(`Layer '${name}' not found.`, "error");
-      } else if (sub === "ON" || sub === "OFF") {
-        const layer = findLayer();
-        if (!layer) pushMessage(`Layer '${name}' not found.`, "error");
-        else {
-          const visible = sub === "ON";
-          if (layer.visible !== visible) updateLayer({ ...layer, visible });
-        }
-      } else if (sub === "LOCK" || sub === "UNLOCK") {
-        const layer = findLayer();
-        if (!layer) pushMessage(`Layer '${name}' not found.`, "error");
-        else {
-          const locked = sub === "LOCK";
-          if (layer.locked !== locked) updateLayer({ ...layer, locked });
-        }
-      } else {
-        pushMessage("Usage: LAYER NEW <name> | SET <name> | ON/OFF <name> | LOCK/UNLOCK <name>", "warning");
-      }
-      return;
-    }
-    case "HELP":
-    case "?":
-      setShowHelp(true);
-      return;
-    case "CLEAR":
-    case "CLS":
-      setMessages([]);
-      return;
-    default:
-      pushMessage(`Unknown command: ${command}. Type HELP for the command list.`, "error");
   }
+
+  const handler = commandHandlers[command];
+  if (handler) {
+    lastCommand = command;
+    await handler(args, input);
+    return;
+  }
+
+  pushMessage(`Unknown command: ${command}. Type HELP for the command list.`, "error");
 }
 
 export const cad = {
@@ -1013,16 +1416,27 @@ export const cad = {
   busy,
   showHelp,
   setShowHelp,
+  aboutOpen,
+  setAboutOpen,
+  helpPage,
+  setHelpPage,
   leftPanelOpen,
   setLeftPanelOpen,
   rightPanelOpen,
   setRightPanelOpen,
   appInfo,
   messages,
+  viewSettings,
+  commandTarget,
+  registerCommandTarget,
+  focusCommandLine,
+  commandDraft,
+  setCommandDraft,
   // Lifecycle/history
   initializeApp,
   undo,
   redo,
+  confirmUnsaved,
   // Selection
   selectOnly,
   toggleSelection,
@@ -1065,9 +1479,11 @@ export const cad = {
   panByScreen,
   // Files
   newDrawing,
+  loadDemo,
   openDrawing,
   saveDrawing,
   exportDrawing,
+  closeWindow,
   // Commands
   executeCommand,
   pushMessage,
