@@ -188,47 +188,84 @@ jobs:
         run: |
           mkdir -p staged
           node --input-type=module <<'NODE'
-          import { copyFileSync, existsSync, mkdirSync, statSync } from 'node:fs';
-          import { basename, dirname, join } from 'node:path';
+          import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
+          import { basename, dirname, extname, join, resolve } from 'node:path';
           import { execFileSync } from 'node:child_process';
 
-          const paths = JSON.parse(process.env.ARTIFACT_PATHS || '[]');
-          if (paths.length === 0) throw new Error('No Tauri artifacts were produced');
-
+          const reported = JSON.parse(process.env.ARTIFACT_PATHS || '[]');
           const version = (process.env.RELEASE_TAG || '').replace(/^v/, '');
-          const archToken = paths.join(' ').match(/(aarch64|arm64|x86_64|x64|i686)/);
-          const arch = !archToken ? 'unknown'
-            : archToken[1] === 'arm64' ? 'aarch64'
-            : archToken[1] === 'x86_64' ? 'x64'
-            : archToken[1];
+
+          // Installer/bundle extensions we publish. Updater artifacts
+          // (*.AppImage.tar.gz / *.sig), pacman packages and the raw binary
+          // are intentionally excluded. tauri-action's artifactPaths is
+          // incomplete (it drops the RPM), so the bundle tree is scanned.
+          const FILE_EXTENSIONS = new Set(['.dmg', '.deb', '.rpm', '.appimage', '.msi', '.exe']);
+          const BUNDLE_DIR = join('src-tauri', 'target', 'release', 'bundle');
+
+          const files = new Set();
+          const appBundles = new Set();
+          const addFile = (p) => files.add(resolve(p));
+          const addApp = (p) => appBundles.add(resolve(p));
+
+          // 1) Paths reported by tauri-action (covers the macOS .app dir).
+          for (const p of reported) {
+            if (!existsSync(p)) continue;
+            const info = statSync(p);
+            if (info.isFile()) addFile(p);
+            else if (info.isDirectory() && /\.app$/i.test(p)) addApp(p);
+          }
+
+          // 2) Authoritative recursive scan of the Tauri bundle output tree.
+          function walk(dir) {
+            let entries;
+            try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+            for (const entry of entries) {
+              const full = join(dir, entry.name);
+              if (entry.isDirectory()) {
+                if (/\.app$/i.test(entry.name)) addApp(full);
+                else walk(full);
+              } else if (entry.isFile() && FILE_EXTENSIONS.has(extname(entry.name).toLowerCase())) {
+                addFile(full);
+              }
+            }
+          }
+          walk(BUNDLE_DIR);
+
+          if (files.size === 0 && appBundles.size === 0) {
+            throw new Error(`No distributable bundles found under ${BUNDLE_DIR} (and none reported by tauri-action).`);
+          }
+
+          const haystack = [...reported, ...files, ...appBundles].join(' ');
+          const archMatch = haystack.match(/(aarch64|arm64|x86_64|x64|i686)/);
+          const arch = !archMatch
+            ? (process.arch === 'arm64' ? 'aarch64' : process.arch === 'x64' ? 'x64' : process.arch)
+            : archMatch[1] === 'arm64' ? 'aarch64'
+            : archMatch[1] === 'x86_64' ? 'x64'
+            : archMatch[1];
 
           mkdirSync('staged', { recursive: true });
+          const usedNames = new Set();
           let stagedCount = 0;
 
-          for (const p of paths) {
-            if (!existsSync(p)) {
-              console.warn(`Skipping missing artifact path: ${p}`);
-              continue;
+          for (const file of files) {
+            let name = basename(file);
+            if (usedNames.has(name)) {
+              name = `${basename(file, extname(file))}-${stagedCount}${extname(file)}`;
             }
-            const info = statSync(p);
-            if (info.isFile()) {
-              const dst = join('staged', basename(p));
-              copyFileSync(p, dst);
-              stagedCount += 1;
-              console.log(`Staged file ${dst}`);
-            } else if (info.isDirectory() && /\.app$/.test(p)) {
-              // On macOS tauri-action reports the signed .app bundle directory
-              // (not a file). copyFileSync cannot copy a directory, so archive
-              // it as a distributable .app.tar.gz next to the DMG.
-              const appName = basename(p, '.app');
-              const tarName = `${appName}_${version || '0.0.0'}_${arch}.app.tar.gz`;
-              const dst = join(process.cwd(), 'staged', tarName);
-              execFileSync('tar', ['-czf', dst, '-C', dirname(p), basename(p)], { stdio: 'inherit' });
-              stagedCount += 1;
-              console.log(`Staged macOS bundle archive staged/${tarName}`);
-            } else if (info.isDirectory()) {
-              console.warn(`Skipping directory artifact (not a distributable file): ${p}`);
-            }
+            usedNames.add(name);
+            copyFileSync(file, join('staged', name));
+            stagedCount += 1;
+            console.log(`Staged file staged/${name}`);
+          }
+
+          for (const app of appBundles) {
+            // copyFileSync cannot copy a directory; archive the .app bundle.
+            const appName = basename(app, '.app');
+            const tarName = `${appName}_${version || '0.0.0'}_${arch}.app.tar.gz`;
+            const dst = join(process.cwd(), 'staged', tarName);
+            execFileSync('tar', ['-czf', dst, '-C', dirname(app), basename(app)], { stdio: 'inherit' });
+            stagedCount += 1;
+            console.log(`Staged macOS bundle archive staged/${tarName}`);
           }
 
           if (stagedCount === 0) throw new Error('No distributable files were staged from the Tauri artifacts.');
@@ -283,6 +320,13 @@ jobs:
             gh release create "$TAG" --verify-tag --title "OpenCAD $TAG" --generate-notes
           fi
           notes="$(gh release view "$TAG" --json body --jq .body)"
-          prefix="Windows and macOS bundles are unsigned. Linux builds are provided as AppImage/deb where available. Verify downloads against SHA256SUMS.txt."
-          gh release edit "$TAG" --notes "${prefix}"$'\n\n'"${notes}"
+          prefix="Windows and macOS bundles are unsigned. Linux builds are provided as AppImage, deb and rpm where available. Verify downloads against SHA256SUMS.txt."
+          marker="Verify downloads against SHA256SUMS.txt."
+          # Re-runs must not prepend the warning paragraph a second time.
+          if printf '%s' "$notes" | grep -qF "$marker"; then
+            final_notes="$notes"
+          else
+            final_notes="${prefix}"$'\n\n'"${notes}"
+          fi
+          gh release edit "$TAG" --notes "$final_notes"
           gh release upload "$TAG" release-assets/* SHA256SUMS.txt --clobber
