@@ -15,6 +15,7 @@ export type IconName =
   | "circle"
   | "arc"
   | "text"
+  | "dimension"
   | "erase"
   | "zoomIn"
   | "zoomOut"
@@ -34,6 +35,7 @@ export type IconName =
   | "plus"
   | "trash"
   | "copy"
+  | "rotate"
   | "check"
   | "chevronDown"
   | "menu"
@@ -134,6 +136,13 @@ const paths: Record<IconName, () => JSX.Element> = {
       <path d="M5 6V4h14v2" />
       <path d="M12 4v16" />
       <path d="M9 20h6" />
+    </>
+  ),
+  dimension: () => (
+    <>
+      <path d="M4 4v14M20 4v14M4 14h16" />
+      <path d="m7 11-3 3 3 3M17 11l3 3-3 3" />
+      <path d="M9 11h6" />
     </>
   ),
   erase: () => (
@@ -249,6 +258,12 @@ const paths: Record<IconName, () => JSX.Element> = {
     <>
       <rect x="8" y="8" width="12" height="12" rx="2" />
       <path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" />
+    </>
+  ),
+  rotate: () => (
+    <>
+      <path d="M20 11a8 8 0 1 0-2.3 5.7" />
+      <path d="M20 4v7h-7" />
     </>
   ),
   check: () => <path d="m5 12 4 4L19 6" />,

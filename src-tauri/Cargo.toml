@@ -1,6 +1,6 @@
 [package]
 name = "opencad"
-version = "0.1.0"
+version = "1.1.0"
 description = "OpenCAD — lightweight professional open-source CAD"
 authors = ["OpenCAD contributors"]
 license = "MIT"

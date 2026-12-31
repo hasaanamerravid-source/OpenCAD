@@ -1,4 +1,4 @@
-use crate::geometry::{arc_points, document_bounds, Bounds};
+use crate::geometry::{arc_points, dimension_geometry, document_bounds, Bounds};
 use crate::model::{CadDocument, Entity};
 use std::collections::HashMap;
 
@@ -59,7 +59,8 @@ fn entity_color(
         | Entity::Polyline { color, .. }
         | Entity::Circle { color, .. }
         | Entity::Arc { color, .. }
-        | Entity::Text { color, .. } => color.as_deref(),
+        | Entity::Text { color, .. }
+        | Entity::Dimension { color, .. } => color.as_deref(),
     } {
         return plot_color(color);
     }
@@ -68,7 +69,8 @@ fn entity_color(
         | Entity::Polyline { layer_id, .. }
         | Entity::Circle { layer_id, .. }
         | Entity::Arc { layer_id, .. }
-        | Entity::Text { layer_id, .. } => layer_id.as_str(),
+        | Entity::Text { layer_id, .. }
+        | Entity::Dimension { layer_id, .. } => layer_id.as_str(),
     };
     let layer_name = layers.get(layer_id).copied().unwrap_or("0");
     let color = layer_colors.get(layer_id).copied().unwrap_or("#1f2937");
@@ -181,6 +183,25 @@ pub fn document_to_svg(document: &CadDocument) -> String {
                     r#"<polyline points="{points_value}" stroke="{color}"/>"#
                 ));
             }
+            Entity::Dimension {
+                start,
+                end,
+                dim_line,
+                text,
+                ..
+            } => {
+                let dim = dimension_geometry(start, end, dim_line, text.as_deref());
+                for (a, b) in [(start, &dim.d1), (end, &dim.d2), (&dim.d1, &dim.d2)] {
+                    svg.push_str(&format!(
+                        r#"<line x1="{}" y1="{}" x2="{}" y2="{}" stroke="{}"/>"#,
+                        fmt(a.x),
+                        fmt(a.y),
+                        fmt(b.x),
+                        fmt(b.y),
+                        color
+                    ));
+                }
+            }
             Entity::Text { .. } => {
                 // Text is emitted outside the Y-flip group so glyphs are not mirrored.
             }
@@ -210,6 +231,41 @@ pub fn document_to_svg(document: &CadDocument) -> String {
                 fmt(position.x),
                 fmt(screen_y),
                 xml_escape(content)
+            ));
+        }
+    }
+
+    for entity in &document.entities {
+        if let Entity::Dimension {
+            start,
+            end,
+            dim_line,
+            text,
+            ..
+        } = entity
+        {
+            let dim = dimension_geometry(start, end, dim_line, text.as_deref());
+            let color = entity_color(entity, &layer_names, &layer_colors);
+            let screen_x = dim.mid.x;
+            let screen_y = baseline - dim.mid.y - 3.0;
+            let angle = (dim.d2.y - dim.d1.y)
+                .atan2(dim.d2.x - dim.d1.x)
+                .to_degrees();
+            let mut rotation = -angle;
+            if rotation > 90.0 {
+                rotation -= 180.0;
+            } else if rotation < -90.0 {
+                rotation += 180.0;
+            }
+            svg.push_str(&format!(
+                r#"<text x="{}" y="{}" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="8" fill="{}" text-anchor="middle" transform="rotate({} {} {})">{}</text>"#,
+                fmt(screen_x),
+                fmt(screen_y),
+                color,
+                fmt(rotation),
+                fmt(screen_x),
+                fmt(screen_y),
+                xml_escape(&dim.label)
             ));
         }
     }

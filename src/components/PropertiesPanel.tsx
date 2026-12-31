@@ -10,6 +10,7 @@ import {
 import type {
   ArcEntity,
   CircleEntity,
+  DimensionEntity,
   LineEntity,
   PolylineEntity,
   TextEntity,
@@ -36,6 +37,9 @@ export function PropertiesPanel() {
   );
   const text = createMemo<TextEntity | null>(() =>
     single()?.type === "text" ? (single() as TextEntity) : null,
+  );
+  const dimension = createMemo<DimensionEntity | null>(() =>
+    single()?.type === "dimension" ? (single() as DimensionEntity) : null,
   );
 
   const layerOptions = createMemo(() =>
@@ -273,6 +277,30 @@ export function PropertiesPanel() {
                     </div>
                   )}
                 </For>
+              </div>
+            </Section>
+          </Show>
+
+          <Show when={dimension()}>
+            <Section title="Dimension" icon="dimension">
+              <TextField
+                label="Text override"
+                value={dimension()!.text ?? ""}
+                placeholder="Measured value"
+                onCommit={(textValue) =>
+                  cad.updateEntity({
+                    ...dimension()!,
+                    text: textValue.trim() ? textValue : null,
+                  })
+                }
+              />
+              <div class="property-grid two">
+                <NumberField label="Start X" value={dimension()!.start.x} onCommit={(x) => cad.updateEntity({ ...dimension()!, start: { ...dimension()!.start, x } })} />
+                <NumberField label="Start Y" value={dimension()!.start.y} onCommit={(y) => cad.updateEntity({ ...dimension()!, start: { ...dimension()!.start, y } })} />
+                <NumberField label="End X" value={dimension()!.end.x} onCommit={(x) => cad.updateEntity({ ...dimension()!, end: { ...dimension()!.end, x } })} />
+                <NumberField label="End Y" value={dimension()!.end.y} onCommit={(y) => cad.updateEntity({ ...dimension()!, end: { ...dimension()!.end, y } })} />
+                <NumberField label="Line X" value={dimension()!.dimLine.x} onCommit={(x) => cad.updateEntity({ ...dimension()!, dimLine: { ...dimension()!.dimLine, x } })} />
+                <NumberField label="Line Y" value={dimension()!.dimLine.y} onCommit={(y) => cad.updateEntity({ ...dimension()!, dimLine: { ...dimension()!.dimLine, y } })} />
               </div>
             </Section>
           </Show>

@@ -98,6 +98,19 @@ pub enum Entity {
         height: f64,
         rotation: f64,
     },
+    Dimension {
+        id: String,
+        layer_id: String,
+        #[serde(default)]
+        color: Option<String>,
+        #[serde(default)]
+        line_weight: Option<f64>,
+        start: Point,
+        end: Point,
+        dim_line: Point,
+        #[serde(default)]
+        text: Option<String>,
+    },
 }
 
 impl Entity {
@@ -107,7 +120,8 @@ impl Entity {
             | Entity::Polyline { id, .. }
             | Entity::Circle { id, .. }
             | Entity::Arc { id, .. }
-            | Entity::Text { id, .. } => id,
+            | Entity::Text { id, .. }
+            | Entity::Dimension { id, .. } => id,
         }
     }
 
@@ -117,7 +131,8 @@ impl Entity {
             | Entity::Polyline { layer_id, .. }
             | Entity::Circle { layer_id, .. }
             | Entity::Arc { layer_id, .. }
-            | Entity::Text { layer_id, .. } => layer_id,
+            | Entity::Text { layer_id, .. }
+            | Entity::Dimension { layer_id, .. } => layer_id,
         }
     }
 }

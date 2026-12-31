@@ -5,6 +5,7 @@ import {
   arcSamplePoints,
   boundsFromPoints,
   boundsIntersect,
+  dimensionGeometry,
   distance,
   entityBounds,
   hitTestEntity,
@@ -107,6 +108,66 @@ function drawEntityShape(
     ctx.beginPath();
     ctx.arc(c.x, c.y, Math.max(0.5, entity.radius * viewport.scale), 0, TAU);
     ctx.stroke();
+  } else if (entity.type === "dimension") {
+    const dim = dimensionGeometry(entity);
+    const a = project(entity.start);
+    const b = project(entity.end);
+    const d1 = project(dim.d1);
+    const d2 = project(dim.d2);
+    const mid = { x: (d1.x + d2.x) / 2, y: (d1.y + d2.y) / 2 };
+
+    ctx.lineWidth = selected ? 1.7 : 1.05;
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(d1.x, d1.y);
+    ctx.moveTo(b.x, b.y);
+    ctx.lineTo(d2.x, d2.y);
+    ctx.moveTo(d1.x, d1.y);
+    ctx.lineTo(d2.x, d2.y);
+    ctx.stroke();
+
+    const dx = d2.x - d1.x;
+    const dy = d2.y - d1.y;
+    const length = Math.hypot(dx, dy) || 1;
+    const ux = dx / length;
+    const uy = dy / length;
+    const px = -uy;
+    const py = ux;
+    const arrowLength = 8;
+    const arrowWidth = 3.2;
+    const arrow = (tip: Point, direction: number) => {
+      const base = {
+        x: tip.x + ux * arrowLength * direction,
+        y: tip.y + uy * arrowLength * direction,
+      };
+      ctx.beginPath();
+      ctx.moveTo(tip.x, tip.y);
+      ctx.lineTo(base.x + px * arrowWidth, base.y + py * arrowWidth);
+      ctx.lineTo(base.x - px * arrowWidth, base.y - py * arrowWidth);
+      ctx.closePath();
+      ctx.fill();
+    };
+    arrow(d1, 1);
+    arrow(d2, -1);
+
+    const label = dim.label;
+    ctx.font = `650 11px "Cascadia Mono", "JetBrains Mono", Consolas, monospace`;
+    const metrics = ctx.measureText(label);
+    const boxWidth = metrics.width + 10;
+    const boxHeight = 16;
+    ctx.fillStyle = "rgba(24, 26, 29, 0.94)";
+    ctx.strokeStyle = selected ? "rgba(125,184,255,.55)" : "rgba(120,132,148,.35)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.rect(mid.x - boxWidth / 2, mid.y - boxHeight / 2, boxWidth, boxHeight);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(label, mid.x, mid.y + 0.5);
   } else if (entity.type === "text") {
     const p = project(entity.position);
     const fontSize = Math.max(7, entity.height * viewport.scale);
@@ -154,6 +215,8 @@ function entityHandlePoints(entity: Entity): Point[] {
         },
       ];
     }
+    case "dimension":
+      return [entity.start, entity.end, entity.dimLine];
     case "text":
       return [entity.position];
   }
@@ -340,6 +403,34 @@ function drawDraft(
     }
   }
 
+  if (draftState.tool === "dimension" && draftState.points[0]) {
+    if (draftState.points.length === 1) {
+      const a = project(draftState.points[0]);
+      const b = project(cursor);
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+    } else if (draftState.points[1]) {
+      drawEntityShape(
+        ctx,
+        {
+          id: "preview-dimension",
+          type: "dimension",
+          layerId: "preview",
+          start: draftState.points[0],
+          end: draftState.points[1],
+          dimLine: cursor,
+        },
+        viewport,
+        size,
+        "#6aa9e9",
+        false,
+        false,
+      );
+    }
+  }
+
   ctx.setLineDash([]);
   for (const point of draftState.points) {
     const p = project(point);
@@ -375,6 +466,12 @@ function drawSnapMarker(
     ctx.closePath();
   } else if (snap.kind === "center") {
     ctx.arc(p.x, p.y, r, 0, TAU);
+  } else if (snap.kind === "intersection") {
+    ctx.moveTo(p.x, p.y - r);
+    ctx.lineTo(p.x + r, p.y);
+    ctx.lineTo(p.x, p.y + r);
+    ctx.lineTo(p.x - r, p.y);
+    ctx.closePath();
   } else {
     ctx.moveTo(p.x - r, p.y);
     ctx.lineTo(p.x + r, p.y);
@@ -762,25 +859,12 @@ export function Canvas2D() {
       />
 
       <Show when={cad.doc().entities.length === 0}>
-        <div class="canvas-empty" data-pointer-events="none">
-          <div class="empty-card">
-            <div class="empty-icon">
-              <Icon name="cube" size={30} />
-            </div>
-            <h2>Blank model space</h2>
-            <p>
-              Start with <kbd>L</kbd> for a line, <kbd>C</kbd> for a circle, or type a command.
-              Your drawing stays local.
-            </p>
-            <div class="empty-actions">
-              <button class="btn primary" type="button" onClick={() => cad.setTool("line")}>
-                <Icon name="line" size={16} /> Start line
-              </button>
-              <button class="btn" type="button" onClick={() => cad.zoomFit()}>
-                <Icon name="fit" size={16} /> Fit view
-              </button>
-            </div>
-          </div>
+        <div class="canvas-empty-hint">
+          <span>Empty drawing</span>
+          <kbd>L</kbd> line
+          <kbd>PL</kbd> polyline
+          <kbd>C</kbd> circle
+          <kbd>D</kbd> dimension
         </div>
       </Show>
 
@@ -797,8 +881,7 @@ export function Canvas2D() {
       </div>
 
       <div class="canvas-scale-pill">
-        <span class="scale-dot" />
-        {cad.activeTool().toUpperCase()} · {Math.round(cad.viewport().scale * 100)}%
+        {cad.activeTool().toUpperCase()} / {Math.round(cad.viewport().scale * 100)}%
       </div>
     </div>
   );

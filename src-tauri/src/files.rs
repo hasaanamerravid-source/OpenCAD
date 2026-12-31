@@ -1,4 +1,5 @@
 use crate::dxf::document_to_dxf;
+use crate::dxf_import::import_dxf;
 use crate::model::{CadDocument, FileResult, OpenFileResult, FORMAT, FORMAT_VERSION};
 use crate::svg::document_to_svg;
 use std::collections::HashSet;
@@ -43,7 +44,7 @@ fn ask_save_path(
 fn ask_open_path(app: &AppHandle) -> Option<PathBuf> {
     app.dialog()
         .file()
-        .add_filter("OpenCAD Drawing", &["json", "ocad"])
+        .add_filter("OpenCAD / DXF Drawing", &["json", "ocad", "dxf"])
         .blocking_pick_file()
         .and_then(|file_path| file_path.into_path().ok())
 }
@@ -84,6 +85,23 @@ pub fn open_document(app: &AppHandle) -> Result<Option<OpenFileResult>, String> 
 
     let text = fs::read_to_string(&target)
         .map_err(|error| format!("Could not read {}: {error}", target.display()))?;
+
+    if target
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("dxf"))
+    {
+        let name = target
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("DXF Import");
+        let document = import_dxf(&text, name);
+        return Ok(Some(OpenFileResult {
+            path: target.to_string_lossy().to_string(),
+            document,
+        }));
+    }
+
     let document: CadDocument = serde_json::from_str(&text)
         .map_err(|error| format!("This is not a valid OpenCAD document: {error}"))?;
 

@@ -19,8 +19,21 @@ function gridSnap(point: Point, spacing: number): Point {
   };
 }
 
+function segmentIntersection(a: Point, b: Point, c: Point, d: Point): Point | null {
+  const r = { x: b.x - a.x, y: b.y - a.y };
+  const s = { x: d.x - c.x, y: d.y - c.y };
+  const denominator = r.x * s.y - r.y * s.x;
+  if (Math.abs(denominator) < 1e-9) return null;
+  const qp = { x: c.x - a.x, y: c.y - a.y };
+  const t = (qp.x * s.y - qp.y * s.x) / denominator;
+  const u = (qp.x * r.y - qp.y * r.x) / denominator;
+  if (t < 0 || t > 1 || u < 0 || u > 1) return null;
+  return { x: a.x + t * r.x, y: a.y + t * r.y };
+}
+
 function objectSnapCandidates(doc: CadDocument): Array<{ point: Point; kind: SnapResult["kind"]; entityId: string }> {
   const candidates: Array<{ point: Point; kind: SnapResult["kind"]; entityId: string }> = [];
+  const segments: Array<{ a: Point; b: Point; entityId: string }> = [];
   for (const entity of doc.entities) {
     const layer = doc.layers.find((l) => l.id === entity.layerId);
     if (layer && (!layer.visible || layer.locked)) continue;
@@ -33,6 +46,7 @@ function objectSnapCandidates(doc: CadDocument): Array<{ point: Point; kind: Sna
         kind: "midpoint",
         entityId: entity.id,
       });
+      segments.push({ a: entity.start, b: entity.end, entityId: entity.id });
     } else if (entity.type === "polyline") {
       for (const p of entity.points) candidates.push({ point: p, kind: "endpoint", entityId: entity.id });
       for (let i = 0; i < entity.points.length - 1; i++) {
@@ -44,7 +58,19 @@ function objectSnapCandidates(doc: CadDocument): Array<{ point: Point; kind: Sna
           kind: "midpoint",
           entityId: entity.id,
         });
+        segments.push({ a: entity.points[i], b: entity.points[i + 1], entityId: entity.id });
       }
+      if (entity.closed && entity.points.length > 2) {
+        segments.push({
+          a: entity.points[entity.points.length - 1],
+          b: entity.points[0],
+          entityId: entity.id,
+        });
+      }
+    } else if (entity.type === "dimension") {
+      candidates.push({ point: entity.start, kind: "endpoint", entityId: entity.id });
+      candidates.push({ point: entity.end, kind: "endpoint", entityId: entity.id });
+      candidates.push({ point: entity.dimLine, kind: "midpoint", entityId: entity.id });
     } else if (entity.type === "circle" || entity.type === "arc") {
       candidates.push({ point: entity.center, kind: "center", entityId: entity.id });
       if (entity.type === "circle") {
@@ -62,6 +88,18 @@ function objectSnapCandidates(doc: CadDocument): Array<{ point: Point; kind: Sna
       }
     } else if (entity.type === "text") {
       candidates.push({ point: entity.position, kind: "endpoint", entityId: entity.id });
+    }
+  }
+
+  // Intersection snaps are capped to keep pointer interaction responsive.
+  const maxSegments = 320;
+  for (let i = 0; i < Math.min(segments.length, maxSegments); i++) {
+    for (let j = i + 1; j < Math.min(segments.length, maxSegments); j++) {
+      if (segments[i].entityId === segments[j].entityId) continue;
+      const point = segmentIntersection(segments[i].a, segments[i].b, segments[j].a, segments[j].b);
+      if (point) {
+        candidates.push({ point, kind: "intersection", entityId: segments[i].entityId });
+      }
     }
   }
   return candidates;

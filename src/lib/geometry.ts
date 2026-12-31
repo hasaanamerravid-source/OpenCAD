@@ -2,6 +2,7 @@ import type {
   ArcEntity,
   Bounds,
   CircleEntity,
+  DimensionEntity,
   Entity,
   LineEntity,
   Point,
@@ -115,6 +116,46 @@ export function arcSamplePoints(arc: ArcEntity, segments = 64): Point[] {
   return result;
 }
 
+export interface DimensionGeometry {
+  d1: Point;
+  d2: Point;
+  mid: Point;
+  normal: Point;
+  label: string;
+  offset: number;
+}
+
+export function dimensionGeometry(entity: DimensionEntity): DimensionGeometry {
+  const dx = entity.end.x - entity.start.x;
+  const dy = entity.end.y - entity.start.y;
+  const length = Math.hypot(dx, dy);
+  const label = entity.text ?? formatNumber(length, 2);
+  if (length < EPSILON) {
+    return {
+      d1: { ...entity.dimLine },
+      d2: { ...entity.dimLine },
+      mid: { ...entity.dimLine },
+      normal: { x: 0, y: 1 },
+      label,
+      offset: 0,
+    };
+  }
+  const u = { x: dx / length, y: dy / length };
+  const normal = { x: -u.y, y: u.x };
+  const offset =
+    (entity.dimLine.x - entity.start.x) * normal.x +
+    (entity.dimLine.y - entity.start.y) * normal.y;
+  const d1 = {
+    x: entity.start.x + normal.x * offset,
+    y: entity.start.y + normal.y * offset,
+  };
+  const d2 = {
+    x: entity.end.x + normal.x * offset,
+    y: entity.end.y + normal.y * offset,
+  };
+  return { d1, d2, mid: midpoint(d1, d2), normal, label, offset };
+}
+
 export function entityPathPoints(entity: Entity): Point[] {
   switch (entity.type) {
     case "line":
@@ -134,12 +175,30 @@ export function entityPathPoints(entity: Entity): Point[] {
     }
     case "arc":
       return arcSamplePoints(entity);
+    case "dimension": {
+      const dim = dimensionGeometry(entity);
+      return [entity.start, entity.end, dim.d1, dim.d2];
+    }
     case "text":
       return [entity.position];
   }
 }
 
 export function entityBounds(entity: Entity): Bounds | null {
+  if (entity.type === "dimension") {
+    const dim = dimensionGeometry(entity);
+    const textWidth = Math.max(dim.label.length, 1) * 6;
+    const textHeight = 10;
+    const corners = [
+      entity.start,
+      entity.end,
+      dim.d1,
+      dim.d2,
+      { x: dim.mid.x - textWidth / 2, y: dim.mid.y - textHeight },
+      { x: dim.mid.x + textWidth / 2, y: dim.mid.y + textHeight },
+    ];
+    return boundsFromPoints(corners);
+  }
   if (entity.type === "text") {
     const approximateWidth = Math.max(entity.content.length, 1) * entity.height * 0.58;
     const height = entity.height * 1.25;
@@ -234,6 +293,24 @@ export function hitTestEntity(
       }
       return false;
     }
+    case "dimension": {
+      const dim = dimensionGeometry(entity);
+      if (
+        distancePointToSegment(world, dim.d1, dim.d2) <= tolerance ||
+        distancePointToSegment(world, entity.start, dim.d1) <= tolerance ||
+        distancePointToSegment(world, entity.end, dim.d2) <= tolerance
+      ) {
+        return true;
+      }
+      const textWidth = Math.max(dim.label.length, 1) * 6;
+      const textBox: Bounds = {
+        minX: dim.mid.x - textWidth / 2 - tolerance,
+        maxX: dim.mid.x + textWidth / 2 + tolerance,
+        minY: dim.mid.y - 10 - tolerance,
+        maxY: dim.mid.y + 10 + tolerance,
+      };
+      return pointInBounds(world, textBox);
+    }
     case "text": {
       const b = entityBounds(entity);
       return b ? pointInBounds(world, b) : false;
@@ -252,6 +329,13 @@ export function transformEntity(entity: Entity, dx: number, dy: number): Entity 
       return { ...entity, center: move(entity.center) };
     case "arc":
       return { ...entity, center: move(entity.center) };
+    case "dimension":
+      return {
+        ...entity,
+        start: move(entity.start),
+        end: move(entity.end),
+        dimLine: move(entity.dimLine),
+      };
     case "text":
       return { ...entity, position: move(entity.position) };
   }
@@ -286,6 +370,13 @@ export function rotateEntity(entity: Entity, angle: number, origin?: Point): Ent
         ...entity,
         center: rotatePoint(entity.center),
         startAngle: entity.startAngle + angle,
+      };
+    case "dimension":
+      return {
+        ...entity,
+        start: rotatePoint(entity.start),
+        end: rotatePoint(entity.end),
+        dimLine: rotatePoint(entity.dimLine),
       };
     case "text":
       return {
@@ -345,6 +436,24 @@ export function createText(position: Point, content: string, layerId: string): T
     content,
     height: 12,
     rotation: 0,
+  };
+}
+
+export function createDimension(
+  start: Point,
+  end: Point,
+  dimLine: Point,
+  layerId: string,
+  text?: string | null,
+): DimensionEntity {
+  return {
+    id: uid("ent"),
+    type: "dimension",
+    layerId,
+    start: { ...start },
+    end: { ...end },
+    dimLine: { ...dimLine },
+    text: text ?? null,
   };
 }
 
@@ -409,6 +518,8 @@ export function describeEntity(entity: Entity): string {
       return `Circle R${formatNumber(entity.radius)}`;
     case "arc":
       return `Arc R${formatNumber(entity.radius)}`;
+    case "dimension":
+      return `Dimension ${dimensionGeometry(entity).label}`;
     case "text":
       return `Text “${entity.content.slice(0, 24)}${entity.content.length > 24 ? "…" : ""}”`;
   }

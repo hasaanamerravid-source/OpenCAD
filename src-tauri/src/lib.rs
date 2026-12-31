@@ -1,4 +1,5 @@
 mod dxf;
+mod dxf_import;
 mod files;
 mod geometry;
 mod model;

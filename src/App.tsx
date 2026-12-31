@@ -143,6 +143,9 @@ export default function App() {
       case "t":
         cad.setTool("text");
         break;
+      case "d":
+        cad.setTool("dimension");
+        break;
       case "e":
         cad.setTool("erase");
         break;

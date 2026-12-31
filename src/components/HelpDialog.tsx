@@ -11,7 +11,8 @@ const shortcuts: Array<[string, string]> = [
   ["C", "Circle"],
   ["A", "Arc"],
   ["T", "Text"],
-  ["E", "Erase selected / erase tool"],
+  ["D", "Linear dimension"],
+  ["E", "Erase tool"],
   ["F", "Zoom extents"],
   ["Ctrl + Z", "Undo"],
   ["Ctrl + Y / Shift + Z", "Redo"],
@@ -32,6 +33,7 @@ const commands: Array<[string, string]> = [
   ["CIRCLE, C", "Draw a center/radius circle"],
   ["ARC, A", "Draw a three-point arc"],
   ["TEXT, T", "Place text; edit content in Properties"],
+  ["DIM, DLI, D", "Create a linear dimension"],
   ["MOVE dx,dy", "Move selection by a relative vector"],
   ["COPY dx,dy", "Duplicate selection with optional offset"],
   ["ROTATE degrees", "Rotate selection around its bounds center"],
@@ -101,35 +103,18 @@ export function HelpDialog() {
               </div>
             </section>
 
-            <section class="help-section help-architecture">
-              <h3>Industrial foundation</h3>
-              <div class="architecture-grid">
-                <article>
-                  <Icon name="cube" size={18} />
-                  <h4>Rust document core</h4>
-                  <p>Versioned JSON schema, native file dialogs, DXF writer, and SVG plot output.</p>
-                </article>
-                <article>
-                  <Icon name="select" size={18} />
-                  <h4>Precision canvas</h4>
-                  <p>Device-pixel-aware rendering, adaptive grid, object snaps, window/crossing selection.</p>
-                </article>
-                <article>
-                  <Icon name="layers" size={18} />
-                  <h4>Layer workflow</h4>
-                  <p>Color, visibility, locking, and per-object property overrides.</p>
-                </article>
-                <article>
-                  <Icon name="save" size={18} />
-                  <h4>Local-first files</h4>
-                  <p>Drawings remain on disk. No account, telemetry, or cloud dependency is required.</p>
-                </article>
+            <section class="help-section help-format">
+              <h3>File and CAD exchange</h3>
+              <div class="format-list">
+                <div><code>.ocad.json</code><span>Native versioned OpenCAD document with layers, geometry, dimensions, and settings.</span></div>
+                <div><code>.dxf</code><span>Open and export LINE, LWPOLYLINE/POLYLINE, CIRCLE, ARC, TEXT, layers, and dimensions.</span></div>
+                <div><code>.svg</code><span>Plot-ready vector export with paper-friendly colors and dimension text.</span></div>
               </div>
             </section>
           </div>
 
           <footer class="modal-footer">
-            <span>OpenCAD 0.1.0 · MIT License · Tauri 2 + SolidJS + Rust</span>
+            <span>OpenCAD 1.1.0 | MIT License | Tauri 2 + SolidJS + Rust</span>
             <button class="btn primary" type="button" onClick={() => cad.setShowHelp(false)}>
               Start drawing
             </button>

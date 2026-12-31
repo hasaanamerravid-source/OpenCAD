@@ -32,6 +32,7 @@ import {
   arcFromThreePoints,
   createArc,
   createCircle,
+  createDimension,
   createLine,
   createPolyline,
   createText,
@@ -68,7 +69,7 @@ const [draft, setDraft] = createSignal<DraftState | null>(null);
 const [filePath, setFilePath] = createSignal<string | null>(null);
 const [dirty, setDirty] = createSignal(false);
 const [busy, setBusy] = createSignal(false);
-const compactWorkspace = typeof window !== "undefined" && window.innerWidth < 1100;
+const compactWorkspace = typeof window !== "undefined" && window.innerWidth < 1280;
 const [showHelp, setShowHelp] = createSignal(false);
 const [leftPanelOpen, setLeftPanelOpen] = createSignal(!compactWorkspace);
 const [rightPanelOpen, setRightPanelOpen] = createSignal(!compactWorkspace);
@@ -76,14 +77,8 @@ const [appInfo, setAppInfo] = createSignal<AppInfo | null>(null);
 const [messages, setMessages] = createSignal<ChatMessage[]>([
   {
     id: uid("msg"),
-    kind: "success",
-    text: "OpenCAD workspace ready. Type HELP for commands, or press F1.",
-    time: Date.now(),
-  },
-  {
-    id: uid("msg"),
     kind: "info",
-    text: "Starter drawing loaded. New drawings start blank; your work is never sent to a cloud service.",
+    text: "Ready.",
     time: Date.now(),
   },
 ]);
@@ -187,9 +182,35 @@ function clearSelection(): void {
   setSelectedIds([]);
 }
 
+function editableIds(ids: string[]): string[] {
+  const currentDoc = doc();
+  const lockedLayerIds = new Set(
+    currentDoc.layers.filter((layer) => layer.locked).map((layer) => layer.id),
+  );
+  return ids.filter((id) => {
+    const entity = currentDoc.entities.find((candidate) => candidate.id === id);
+    return Boolean(entity && !lockedLayerIds.has(entity.layerId));
+  });
+}
+
+function reportLockedObjects(editable: string[], total: number): void {
+  if (editable.length < total) {
+    pushMessage(`${total - editable.length} object(s) on locked layers were left unchanged.`, "warning");
+  }
+}
+
 function deleteEntitiesByIds(ids: string[]): void {
   if (!ids.length) return;
-  commit(deleteEntitiesOp(doc(), ids), `Deleted ${ids.length} object${ids.length === 1 ? "" : "s"}.`);
+  const allowed = editableIds(ids);
+  if (!allowed.length) {
+    pushMessage("Objects are on locked layers.", "warning");
+    return;
+  }
+  reportLockedObjects(allowed, ids.length);
+  commit(
+    deleteEntitiesOp(doc(), allowed),
+    `Deleted ${allowed.length} object${allowed.length === 1 ? "" : "s"}.`,
+  );
   setSelectedIds([]);
 }
 
@@ -208,8 +229,14 @@ function duplicateSelection(offset: Point = { x: 14, y: 14 }): void {
     pushMessage("Select objects to duplicate.", "warning");
     return;
   }
-  const result = duplicateEntitiesOp(doc(), ids, offset);
-  commit(result.document, `Duplicated ${ids.length} object${ids.length === 1 ? "" : "s"}.`);
+  const allowed = editableIds(ids);
+  if (!allowed.length) {
+    pushMessage("Objects are on locked layers.", "warning");
+    return;
+  }
+  reportLockedObjects(allowed, ids.length);
+  const result = duplicateEntitiesOp(doc(), allowed, offset);
+  commit(result.document, `Duplicated ${allowed.length} object${allowed.length === 1 ? "" : "s"}.`);
   setSelectedIds(result.newIds);
 }
 
@@ -224,17 +251,12 @@ function moveSelectionBy(dx: number, dy: number): void {
 
 function moveIdsBy(ids: string[], dx: number, dy: number): void {
   if (!ids.length || (Math.abs(dx) < 1e-12 && Math.abs(dy) < 1e-12)) return;
-  const lockedLayerIds = new Set(
-    doc().layers.filter((layer) => layer.locked).map((layer) => layer.id),
-  );
-  const movable = ids.filter((id) => {
-    const entity = doc().entities.find((candidate) => candidate.id === id);
-    return entity && !lockedLayerIds.has(entity.layerId);
-  });
+  const movable = editableIds(ids);
   if (!movable.length) {
     pushMessage("Selected object(s) are on locked layers.", "warning");
     return;
   }
+  reportLockedObjects(movable, ids.length);
   commit(
     moveEntitiesOp(doc(), movable, dx, dy),
     `Moved ${movable.length} object${movable.length === 1 ? "" : "s"}.`,
@@ -247,17 +269,38 @@ function rotateSelectionByDegrees(degrees: number): void {
     pushMessage("Select objects before rotating.", "warning");
     return;
   }
+  const allowed = editableIds(ids);
+  if (!allowed.length) {
+    pushMessage("Objects are on locked layers.", "warning");
+    return;
+  }
+  reportLockedObjects(allowed, ids.length);
   const radians = (degrees * Math.PI) / 180;
-  commit(rotateEntitiesOp(doc(), ids, radians), `Rotated selection ${degrees}°.`);
+  commit(rotateEntitiesOp(doc(), allowed, radians), `Rotated selection ${degrees}°.`);
 }
 
 function updateEntity(entity: Entity): void {
+  if (!editableIds([entity.id]).length) {
+    pushMessage("Object is on a locked layer.", "warning");
+    return;
+  }
   commit(replaceEntityOp(doc(), entity), `${entity.type} properties updated.`, "info");
 }
 
 function updateEntities(entities: Entity[], message = "Selection properties updated."): void {
   if (!entities.length) return;
-  commit(replaceEntitiesOp(doc(), entities), message, "info");
+  const allowed = editableIds(entities.map((entity) => entity.id));
+  if (!allowed.length) {
+    pushMessage("Objects are on locked layers.", "warning");
+    return;
+  }
+  reportLockedObjects(allowed, entities.length);
+  const allowedSet = new Set(allowed);
+  commit(
+    replaceEntitiesOp(doc(), entities.filter((entity) => allowedSet.has(entity.id))),
+    message,
+    "info",
+  );
 }
 
 function renameDocument(name: string): void {
@@ -345,15 +388,16 @@ function setUnits(units: CadDocument["units"]): void {
 }
 
 const toolPrompts: Record<ToolId, string> = {
-  select: "Select: click an object, drag a window, or use the command line.",
-  pan: "Pan: drag the drawing. Middle-mouse drag works from any tool.",
-  line: "LINE: specify the first point.",
-  polyline: "PLINE: specify the first point. Enter or double-click finishes; Esc cancels.",
-  rectangle: "RECTANGLE: specify the first corner.",
-  circle: "CIRCLE: specify the center point.",
-  arc: "ARC: specify start, through-point, then end.",
-  text: "TEXT: click to place text, then edit it in the Properties panel.",
-  erase: "ERASE: click objects to remove them.",
+  select: "Select objects or enter a command.",
+  pan: "Drag to pan.",
+  line: "LINE: specify first point.",
+  polyline: "PLINE: specify first point. Enter finishes.",
+  rectangle: "RECTANG: specify first corner.",
+  circle: "CIRCLE: specify center.",
+  arc: "ARC: specify start, through point, end.",
+  text: "TEXT: specify insertion point.",
+  dimension: "DIMLINEAR: specify first extension origin.",
+  erase: "ERASE: click objects to remove.",
 };
 
 function setTool(tool: ToolId): void {
@@ -381,8 +425,24 @@ function escapeCommand(): void {
   if (selectedIds().length) clearSelection();
 }
 
+function isDraftingTool(tool: ToolId): boolean {
+  return (
+    tool === "line" ||
+    tool === "polyline" ||
+    tool === "rectangle" ||
+    tool === "circle" ||
+    tool === "arc" ||
+    tool === "text" ||
+    tool === "dimension"
+  );
+}
+
 function updatePointer(raw: Point): Point {
   setCursorWorld(raw);
+  if (!isDraftingTool(activeTool())) {
+    setSnapResult(null);
+    return raw;
+  }
   const currentDoc = doc();
   const settings = currentDoc.settings;
   const aperture = 14 / Math.max(viewport().scale, 0.0001);
@@ -518,9 +578,35 @@ function submitPoint(inputPoint: Point, exact = false): void {
     return;
   }
 
+  if (tool === "dimension") {
+    if (!currentDraft || currentDraft.tool !== "dimension") {
+      setDraft({ tool: "dimension", points: [{ ...point }], cursor: { ...point } });
+      pushMessage("DIM: specify second extension origin.", "info");
+      return;
+    }
+    if (currentDraft.points.length === 1) {
+      setDraft({
+        ...currentDraft,
+        points: [...currentDraft.points, { ...point }],
+        cursor: { ...point },
+      });
+      pushMessage("DIM: specify dimension line location.", "info");
+      return;
+    }
+    const [start, end] = currentDraft.points;
+    if (distance(start, end) < 1e-6) {
+      pushMessage("Dimension extension origins must be distinct.", "warning");
+      return;
+    }
+    const entity = createDimension(start, end, point, layerId);
+    commit(addEntityOp(currentDoc, entity), "Dimension added.");
+    setDraft(null);
+    return;
+  }
+
   if (tool === "text") {
     const entity = createText(point, "TEXT", layerId);
-    commit(addEntityOp(currentDoc, entity), "Text object added; edit its content in Properties.");
+    commit(addEntityOp(currentDoc, entity), "Text added.");
     setSelectedIds([entity.id]);
     setDraft(null);
   }
@@ -605,8 +691,14 @@ async function openDrawing(): Promise<void> {
   try {
     const result = await cadApi.openDocument();
     if (!result) return;
-    resetWorkspace(result.document, result.path);
-    pushMessage(`Opened ${result.path}`, "success");
+    const isDxf = result.path.toLowerCase().endsWith(".dxf");
+    resetWorkspace(result.document, isDxf ? null : result.path);
+    pushMessage(
+      isDxf
+        ? `Imported ${result.document.entities.length} objects from DXF. Save as OpenCAD JSON to keep changes.`
+        : `Opened ${result.path}`,
+      "success",
+    );
   } catch (error) {
     pushMessage(`Open failed: ${error instanceof Error ? error.message : String(error)}`, "error");
   } finally {
@@ -760,6 +852,12 @@ async function executeCommand(rawInput: string): Promise<void> {
     case "T":
       setTool("text");
       return;
+    case "DIMLINEAR":
+    case "DIM":
+    case "DLI":
+    case "D":
+      setTool("dimension");
+      return;
     case "PAN":
       setTool("pan");
       return;
@@ -854,23 +952,33 @@ async function executeCommand(rawInput: string): Promise<void> {
     case "LAYER": {
       const sub = args[0]?.toUpperCase();
       const name = args.slice(1).join(" ").trim();
+      const findLayer = () =>
+        doc().layers.find((candidate) => candidate.name.toLowerCase() === name.toLowerCase());
       if (!sub) {
         setLeftPanelOpen(true);
         pushMessage("Layer manager opened.", "info");
       } else if (sub === "NEW" || sub === "ADD") {
         addLayer(name || undefined);
       } else if (sub === "SET" || sub === "CURRENT") {
-        const layer = doc().layers.find((candidate) => candidate.name.toLowerCase() === name.toLowerCase());
+        const layer = findLayer();
         if (layer) setActiveLayer(layer.id);
-        else pushMessage(`Layer “${name}” not found.`, "error");
-      } else if (sub === "OFF") {
-        const layer = doc().layers.find((candidate) => candidate.name.toLowerCase() === name.toLowerCase());
-        if (layer) toggleLayerVisible(layer.id);
-      } else if (sub === "LOCK") {
-        const layer = doc().layers.find((candidate) => candidate.name.toLowerCase() === name.toLowerCase());
-        if (layer) toggleLayerLock(layer.id);
+        else pushMessage(`Layer '${name}' not found.`, "error");
+      } else if (sub === "ON" || sub === "OFF") {
+        const layer = findLayer();
+        if (!layer) pushMessage(`Layer '${name}' not found.`, "error");
+        else {
+          const visible = sub === "ON";
+          if (layer.visible !== visible) updateLayer({ ...layer, visible });
+        }
+      } else if (sub === "LOCK" || sub === "UNLOCK") {
+        const layer = findLayer();
+        if (!layer) pushMessage(`Layer '${name}' not found.`, "error");
+        else {
+          const locked = sub === "LOCK";
+          if (layer.locked !== locked) updateLayer({ ...layer, locked });
+        }
       } else {
-        pushMessage("Usage: LAYER NEW <name> | SET <name> | OFF <name> | LOCK <name>", "warning");
+        pushMessage("Usage: LAYER NEW <name> | SET <name> | ON/OFF <name> | LOCK/UNLOCK <name>", "warning");
       }
       return;
     }

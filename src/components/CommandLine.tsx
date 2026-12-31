@@ -7,23 +7,27 @@ function promptText(): string {
   const draft = cad.draft();
   switch (tool) {
     case "line":
-      return draft?.points.length ? "LINE › next point" : "LINE › first point";
+      return draft?.points.length ? "LINE: next point" : "LINE: first point";
     case "polyline":
-      return draft?.points.length ? "PLINE › next point / Enter finish" : "PLINE › first point";
+      return draft?.points.length ? "PLINE: next point / Enter finish" : "PLINE: first point";
     case "rectangle":
-      return draft?.points.length ? "RECT › opposite corner" : "RECT › first corner";
+      return draft?.points.length ? "RECT: opposite corner" : "RECT: first corner";
     case "circle":
-      return draft?.points.length ? "CIRCLE › radius point" : "CIRCLE › center";
+      return draft?.points.length ? "CIRCLE: radius point" : "CIRCLE: center";
     case "arc":
-      if (!draft?.points.length) return "ARC › start point";
-      if (draft.points.length === 1) return "ARC › through point";
-      return "ARC › end point";
+      if (!draft?.points.length) return "ARC: start point";
+      if (draft.points.length === 1) return "ARC: through point";
+      return "ARC: end point";
     case "text":
-      return "TEXT › insertion point";
+      return "TEXT: insertion point";
+    case "dimension":
+      if (!draft?.points.length) return "DIM: first extension origin";
+      if (draft.points.length === 1) return "DIM: second extension origin";
+      return "DIM: dimension line location";
     case "erase":
-      return "ERASE › select object";
+      return "ERASE: select object";
     case "pan":
-      return "PAN › drag";
+      return "PAN: drag";
     default:
       return "Command";
   }
@@ -83,7 +87,18 @@ export function CommandLine() {
                 })}
               </span>
               <span class="message-prefix">
-                {message.kind === "command" ? "›" : message.kind === "error" ? "✕" : message.kind === "success" ? "✓" : "·"}
+                <Icon
+                  name={
+                    message.kind === "command"
+                      ? "command"
+                      : message.kind === "error"
+                        ? "close"
+                        : message.kind === "success"
+                          ? "check"
+                          : "info"
+                  }
+                  size={11}
+                />
               </span>
               <span class="message-text">{message.text}</span>
             </div>

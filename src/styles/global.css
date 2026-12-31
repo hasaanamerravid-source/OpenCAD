@@ -126,7 +126,7 @@ code,
 .app-shell {
   height: 100dvh;
   display: grid;
-  grid-template-rows: 40px 72px minmax(0, 1fr) 28px;
+  grid-template-rows: 40px 98px minmax(0, 1fr) 28px;
   background: var(--viewport);
   overflow: hidden;
 }
@@ -315,9 +315,12 @@ code,
 }
 
 .dirty-mark {
-  color: var(--warning);
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warning);
   opacity: 0;
-  font-size: 11px;
 }
 
 .dirty-mark.visible {
@@ -522,6 +525,17 @@ code,
   grid-template-columns: repeat(2, 28px);
   grid-template-rows: repeat(2, 24px);
   gap: 2px;
+}
+
+.ribbon-icon-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.ribbon-icon-row .icon-button {
+  width: 28px;
+  height: 24px;
 }
 
 .ribbon-icon-grid .icon-button {
@@ -1886,10 +1900,10 @@ code,
   }
 }
 
-@media (max-width: 1080px) {
+@media (max-width: 1280px) {
   .side-panel {
     position: absolute;
-    top: 112px;
+    top: 138px;
     bottom: 28px;
     z-index: 40;
     box-shadow: var(--shadow-modal);
@@ -1952,5 +1966,160 @@ code,
   *::after {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
+  }
+}
+
+/* ---------- 1.1 BricsCAD-style ribbon tabs ---------- */
+
+.ribbon-shell {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--ribbon);
+  border-bottom: 1px solid var(--line-dark);
+}
+
+.ribbon-tabs {
+  flex: 0 0 27px;
+  height: 27px;
+  display: flex;
+  align-items: stretch;
+  gap: 1px;
+  padding: 0 6px;
+  background: #24272b;
+  border-bottom: 1px solid var(--line-dark);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.ribbon-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.ribbon-tab {
+  position: relative;
+  padding: 0 13px;
+  border: 0;
+  border-radius: 3px 3px 0 0;
+  background: transparent;
+  color: #9aa4b1;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ribbon-tab:hover {
+  color: var(--text-strong);
+  background: #30353c;
+}
+
+.ribbon-tab[aria-selected="true"] {
+  color: #f4f7fb;
+  background: var(--ribbon);
+}
+
+.ribbon-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: -1px;
+  height: 2px;
+  background: var(--accent);
+}
+
+.ribbon-shell .ribbon {
+  flex: 1 1 auto;
+  min-height: 0;
+  border-bottom: 0;
+}
+
+.message-prefix {
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+}
+
+.message-prefix svg {
+  display: block;
+}
+
+.canvas-empty-hint {
+  position: absolute;
+  left: 50%;
+  bottom: 42px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: rgba(24, 26, 29, 0.94);
+  color: var(--muted);
+  font-size: 11px;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.canvas-empty-hint > span {
+  color: var(--text);
+  font-weight: 700;
+  margin-right: 3px;
+}
+
+.canvas-empty-hint kbd {
+  min-width: 18px;
+  height: 18px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0 4px;
+  border: 1px solid var(--line-strong);
+  border-bottom-width: 2px;
+  border-radius: 3px;
+  background: var(--inset);
+  color: #d7e6f5;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+}
+
+.format-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.format-list > div {
+  display: grid;
+  grid-template-columns: 128px minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+  padding: 9px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 3px;
+  background: var(--inset);
+}
+
+.format-list code {
+  color: #cfe6ff;
+  font-size: 10.5px;
+}
+
+.format-list span {
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.layer-footer .btn {
+  white-space: nowrap;
+}
+
+@media (max-width: 1080px) {
+  .format-list > div {
+    grid-template-columns: 1fr;
+    gap: 4px;
   }
 }

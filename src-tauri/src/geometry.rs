@@ -54,6 +54,64 @@ pub fn arc_points(
     points
 }
 
+pub struct DimensionGeometry {
+    pub d1: Point,
+    pub d2: Point,
+    pub mid: Point,
+    pub label: String,
+}
+
+fn format_dimension_value(value: f64) -> String {
+    let formatted = format!("{value:.2}");
+    let trimmed = formatted.trim_end_matches('0').trim_end_matches('.');
+    if trimmed.is_empty() || trimmed == "-0" {
+        "0".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn dimension_geometry(
+    start: &Point,
+    end: &Point,
+    dim_line: &Point,
+    text: Option<&str>,
+) -> DimensionGeometry {
+    let dx = end.x - start.x;
+    let dy = end.y - start.y;
+    let length = dx.hypot(dy);
+    let label = text
+        .filter(|value| !value.is_empty())
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| format_dimension_value(length));
+    if length < 1e-9 {
+        return DimensionGeometry {
+            d1: dim_line.clone(),
+            d2: dim_line.clone(),
+            mid: dim_line.clone(),
+            label,
+        };
+    }
+    let normal = Point {
+        x: -dy / length,
+        y: dx / length,
+    };
+    let offset = (dim_line.x - start.x) * normal.x + (dim_line.y - start.y) * normal.y;
+    let d1 = Point {
+        x: start.x + normal.x * offset,
+        y: start.y + normal.y * offset,
+    };
+    let d2 = Point {
+        x: end.x + normal.x * offset,
+        y: end.y + normal.y * offset,
+    };
+    let mid = Point {
+        x: (d1.x + d2.x) / 2.0,
+        y: (d1.y + d2.y) / 2.0,
+    };
+    DimensionGeometry { d1, d2, mid, label }
+}
+
 pub fn entity_bounds(entity: &Entity) -> Option<Bounds> {
     let mut bounds: Option<Bounds> = None;
     let include = |bounds: &mut Option<Bounds>, p: &Point| match bounds.as_mut() {
@@ -88,6 +146,32 @@ pub fn entity_bounds(entity: &Entity) -> Option<Bounds> {
         } => {
             for point in arc_points(center, *radius, *start_angle, *sweep_angle, 72) {
                 include(&mut bounds, &point);
+            }
+        }
+        Entity::Dimension {
+            start,
+            end,
+            dim_line,
+            text,
+            ..
+        } => {
+            let dim = dimension_geometry(start, end, dim_line, text.as_deref());
+            let text_width = dim.label.chars().count().max(1) as f64 * 6.0;
+            let text_points = [
+                Point {
+                    x: dim.mid.x - text_width / 2.0,
+                    y: dim.mid.y - 10.0,
+                },
+                Point {
+                    x: dim.mid.x + text_width / 2.0,
+                    y: dim.mid.y + 10.0,
+                },
+            ];
+            for point in [start, end, &dim.d1, &dim.d2]
+                .into_iter()
+                .chain(text_points.iter())
+            {
+                include(&mut bounds, point);
             }
         }
         Entity::Text {

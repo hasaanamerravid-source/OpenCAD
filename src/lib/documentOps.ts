@@ -5,7 +5,7 @@ import type {
   Layer,
   Point,
 } from "../types/cad";
-import { transformEntity, uid } from "./geometry";
+import { createDimension, transformEntity, uid } from "./geometry";
 
 export const DEFAULT_LAYER_ID = "layer_0";
 
@@ -66,7 +66,7 @@ export function createDefaultDocument(name = "Untitled Drawing"): CadDocument {
     entities: [],
     settings: defaultSettings(),
     metadata: {
-      generator: "OpenCAD 0.1.0",
+      generator: "OpenCAD 1.1.0",
       profile: "professional-2d",
     },
   };
@@ -140,12 +140,30 @@ export function createStarterDocument(): CadDocument {
       start: { x: 250, y: 20 },
       end: { x: 250, y: 340 },
     },
+    createDimension(
+      { x: 40, y: 40 },
+      { x: 460, y: 40 },
+      { x: 250, y: 8 },
+      layerDim,
+    ),
+    createDimension(
+      { x: 40, y: 40 },
+      { x: 40, y: 320 },
+      { x: 8, y: 180 },
+      layerDim,
+    ),
+    createDimension(
+      { x: 155, y: 127.5 },
+      { x: 345, y: 127.5 },
+      { x: 250, y: 92 },
+      layerDim,
+    ),
     {
       id: uid("ent"),
       type: "text",
       layerId: layerDim,
-      position: { x: 40, y: 355 },
-      content: "OPENCAD / PRECISION 2D WORKSPACE",
+      position: { x: 40, y: 350 },
+      content: "MOUNTING BRACKET",
       height: 13,
       rotation: 0,
     },
@@ -153,9 +171,9 @@ export function createStarterDocument(): CadDocument {
       id: uid("ent"),
       type: "text",
       layerId: layerDim,
-      position: { x: 40, y: 338 },
-      content: "Use L, P, R, C, A, T · wheel to zoom · middle-drag to pan",
-      height: 8,
+      position: { x: 365, y: 350 },
+      content: "UNITS: mm",
+      height: 9,
       rotation: 0,
     },
   ];

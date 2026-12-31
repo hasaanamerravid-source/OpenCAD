@@ -1,4 +1,5 @@
-use crate::model::{CadDocument, Entity, Layer};
+use crate::geometry::dimension_geometry;
+use crate::model::{CadDocument, Entity, Layer, Point};
 use std::collections::HashMap;
 use std::fmt::Display;
 
@@ -107,6 +108,17 @@ fn write_layer_table(writer: &mut DxfWriter, layers: &[Layer]) {
     writer.raw(0, "ENDTAB");
 }
 
+fn write_dxf_line(writer: &mut DxfWriter, layer_name: &str, a: &Point, b: &Point) {
+    writer.raw(0, "LINE");
+    writer.raw(8, layer_name);
+    writer.pair(10, a.x);
+    writer.pair(20, a.y);
+    writer.pair(30, 0.0);
+    writer.pair(11, b.x);
+    writer.pair(21, b.y);
+    writer.pair(31, 0.0);
+}
+
 fn write_entity(writer: &mut DxfWriter, entity: &Entity, layer_name: &str) {
     match entity {
         Entity::Line { start, end, .. } => {
@@ -157,6 +169,26 @@ fn write_entity(writer: &mut DxfWriter, entity: &Entity, layer_name: &str) {
             writer.pair(40, radius);
             writer.pair(50, dxf_start.to_degrees().rem_euclid(360.0));
             writer.pair(51, dxf_end.to_degrees().rem_euclid(360.0));
+        }
+        Entity::Dimension {
+            start,
+            end,
+            dim_line,
+            text,
+            ..
+        } => {
+            let dim = dimension_geometry(start, end, dim_line, text.as_deref());
+            write_dxf_line(writer, layer_name, start, &dim.d1);
+            write_dxf_line(writer, layer_name, end, &dim.d2);
+            write_dxf_line(writer, layer_name, &dim.d1, &dim.d2);
+            writer.raw(0, "TEXT");
+            writer.raw(8, layer_name);
+            writer.pair(10, dim.mid.x);
+            writer.pair(20, dim.mid.y + 3.0);
+            writer.pair(30, 0.0);
+            writer.pair(40, 8.0);
+            writer.raw(1, &clean_text(&dim.label));
+            writer.pair(7, "STANDARD");
         }
         Entity::Text {
             position,
@@ -247,9 +279,13 @@ pub fn document_to_dxf(document: &CadDocument) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::model::{DocumentSettings, Point};
+
+    pub(crate) fn sample_document_for_test() -> CadDocument {
+        sample_document()
+    }
 
     fn sample_document() -> CadDocument {
         CadDocument {

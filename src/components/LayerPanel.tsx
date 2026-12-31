@@ -15,9 +15,10 @@ export function LayerPanel() {
   }
 
   function commitRename(layer: Layer): void {
+    if (editingId() !== layer.id) return;
     const name = nameDraft().trim();
-    if (name && name !== layer.name) cad.updateLayer({ ...layer, name });
     setEditingId(null);
+    if (name && name !== layer.name) cad.updateLayer({ ...layer, name });
   }
 
   function deleteCurrentLayer(): void {

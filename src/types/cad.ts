@@ -5,7 +5,7 @@ export interface Point {
   y: number;
 }
 
-export type EntityType = "line" | "polyline" | "circle" | "arc" | "text";
+export type EntityType = "line" | "polyline" | "circle" | "arc" | "text" | "dimension";
 
 export interface EntityBase {
   id: ID;
@@ -52,12 +52,23 @@ export interface TextEntity extends EntityBase {
   rotation: number;
 }
 
+export interface DimensionEntity extends EntityBase {
+  type: "dimension";
+  start: Point;
+  end: Point;
+  /** Point indicating the offset side and distance of the dimension line. */
+  dimLine: Point;
+  /** Optional text override; when null the measured distance is displayed. */
+  text?: string | null;
+}
+
 export type Entity =
   | LineEntity
   | PolylineEntity
   | CircleEntity
   | ArcEntity
-  | TextEntity;
+  | TextEntity
+  | DimensionEntity;
 
 export interface Layer {
   id: ID;
@@ -103,6 +114,7 @@ export type ToolId =
   | "circle"
   | "arc"
   | "text"
+  | "dimension"
   | "erase";
 
 export interface Viewport {
@@ -125,6 +137,7 @@ export type SnapKind =
   | "midpoint"
   | "center"
   | "quadrant"
+  | "intersection"
   | "none";
 
 export interface SnapResult {

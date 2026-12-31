@@ -123,7 +123,7 @@ export function TitleBar() {
           label: "About OpenCAD",
           icon: "info",
           action: () => {
-            cad.pushMessage("OpenCAD 0.1.0 · Tauri + SolidJS + Rust · MIT License", "success");
+            cad.pushMessage("OpenCAD 1.1.0 | Tauri + SolidJS + Rust | MIT License", "success");
             cad.setShowHelp(true);
           },
         },
@@ -137,7 +137,6 @@ export function TitleBar() {
         <BrandMark size={29} class="brand-mark-svg" />
         <div class="brand-text">
           <strong>OpenCAD</strong>
-          <span>Professional Open CAD</span>
         </div>
       </div>
 
@@ -192,7 +191,11 @@ export function TitleBar() {
       <div class="title-actions">
         <div class="document-title" title={cad.filePath() ?? cad.doc().name}>
           <span class="document-name">{cad.doc().name}</span>
-          <span class={`dirty-mark ${cad.dirty() ? "visible" : ""}`}>●</span>
+          <span
+            class={`dirty-mark ${cad.dirty() ? "visible" : ""}`}
+            role="img"
+            aria-label={cad.dirty() ? "Unsaved changes" : "Saved"}
+          />
         </div>
         <IconButton name="save" label="Save (Ctrl+S)" onClick={() => void cad.saveDrawing(false)} />
         <IconButton name="help" label="Help (F1)" onClick={() => cad.setShowHelp(true)} />
