@@ -184,19 +184,57 @@ jobs:
         shell: bash
         env:
           ARTIFACT_PATHS: ${{ steps.bundles.outputs.artifactPaths }}
+          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
         run: |
           mkdir -p staged
           node --input-type=module <<'NODE'
-          import { copyFileSync } from 'node:fs';
-          import { basename, join } from 'node:path';
+          import { copyFileSync, existsSync, mkdirSync, statSync } from 'node:fs';
+          import { basename, dirname, join } from 'node:path';
+          import { execFileSync } from 'node:child_process';
+
           const paths = JSON.parse(process.env.ARTIFACT_PATHS || '[]');
           if (paths.length === 0) throw new Error('No Tauri artifacts were produced');
+
+          const version = (process.env.RELEASE_TAG || '').replace(/^v/, '');
+          const archToken = paths.join(' ').match(/(aarch64|arm64|x86_64|x64|i686)/);
+          const arch = !archToken ? 'unknown'
+            : archToken[1] === 'arm64' ? 'aarch64'
+            : archToken[1] === 'x86_64' ? 'x64'
+            : archToken[1];
+
+          mkdirSync('staged', { recursive: true });
+          let stagedCount = 0;
+
           for (const p of paths) {
-            const dst = join('staged', basename(p));
-            copyFileSync(p, dst);
-            console.log(`Staged ${dst}`);
+            if (!existsSync(p)) {
+              console.warn(`Skipping missing artifact path: ${p}`);
+              continue;
+            }
+            const info = statSync(p);
+            if (info.isFile()) {
+              const dst = join('staged', basename(p));
+              copyFileSync(p, dst);
+              stagedCount += 1;
+              console.log(`Staged file ${dst}`);
+            } else if (info.isDirectory() && /\.app$/.test(p)) {
+              // On macOS tauri-action reports the signed .app bundle directory
+              // (not a file). copyFileSync cannot copy a directory, so archive
+              // it as a distributable .app.tar.gz next to the DMG.
+              const appName = basename(p, '.app');
+              const tarName = `${appName}_${version || '0.0.0'}_${arch}.app.tar.gz`;
+              const dst = join(process.cwd(), 'staged', tarName);
+              execFileSync('tar', ['-czf', dst, '-C', dirname(p), basename(p)], { stdio: 'inherit' });
+              stagedCount += 1;
+              console.log(`Staged macOS bundle archive staged/${tarName}`);
+            } else if (info.isDirectory()) {
+              console.warn(`Skipping directory artifact (not a distributable file): ${p}`);
+            }
           }
+
+          if (stagedCount === 0) throw new Error('No distributable files were staged from the Tauri artifacts.');
           NODE
+          echo "Staged bundle files:"
+          ls -lh staged
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -224,8 +262,16 @@ jobs:
       - name: Generate SHA-256 checksums
         shell: bash
         run: |
+          set -euo pipefail
           cd release-assets
-          find . -maxdepth 1 -type f -print0 | sort -z | xargs -0 sha256sum | sed 's|^\./||' > ../SHA256SUMS.txt
+          # Regular files only; strip the leading "./" so entries are
+          # "<hash>  <filename>" and verify with `sha256sum -c SHA256SUMS.txt`.
+          find . -maxdepth 1 -type f -print0 \
+            | sort -z \
+            | xargs -0 sha256sum \
+            | sed -E 's#^([0-9a-f]{64}[[:space:]]+\*?)\./#\1#' \
+            > ../SHA256SUMS.txt
+          echo "--- SHA256SUMS.txt ---"
           cat ../SHA256SUMS.txt
 
       - name: Create release with generated notes and upload assets
