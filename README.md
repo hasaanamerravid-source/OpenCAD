@@ -2,7 +2,7 @@
 
 OpenCAD is an AutoCAD-inspired 2D drafting application built with **Tauri 2**, **SolidJS**, **TypeScript**, and **Rust**, using the operating system WebView rather than bundling Chromium/Electron.
 
-> **Current status:** OpenCAD 1.1.1 is a local-first 2D drafting workbench. It supports layered geometry, dimensions, snapping, undo/redo, native save/open with recovery, ASCII DXF import and R12 DXF export, and SVG export in the desktop app. It is not a complete AutoCAD/BricsCAD replacement; see [Known limitations](#known-limitations).
+> **Current status:** OpenCAD 1.1.2 is a local-first 2D drafting workbench. It supports layered geometry, dimensions, snapping, undo/redo, native save/open with recovery, ASCII DXF import and R12 DXF export, and SVG export in the desktop app. It is not a complete AutoCAD/BricsCAD replacement; see [Known limitations](#known-limitations).
 
 ---
 
@@ -10,7 +10,7 @@ OpenCAD is an AutoCAD-inspired 2D drafting application built with **Tauri 2**, *
 
 - **Tauri backend** — the operating system WebView hosts the UI; file I/O, dialogs, and format conversion live in Rust.
 - **Keyboard-first** — command-line aliases such as `L`, `PL`, `REC`, `C`, `A`, `T`, `D`, `E`, `Z`, and `F`.
-- **CAD-workspace layout** — ribbon tabs, labeled panels, docked command line, layer manager, properties inspector, and status bar.
+- **CAD-workspace layout** — an AutoCAD-inspired dark shell with title/menu bar, ribbon tabs, docked Layer Properties Manager and Properties palette, model tab, command line, coordinate/status bar, UCS icon, and full-screen crosshair.
 - **Local-first** — drawings are plain versioned JSON files. No account, telemetry, or cloud service is required.
 - **Interchange formats** — native `.ocad.json`, ASCII DXF import/export, and SVG export.
 
@@ -25,9 +25,10 @@ OpenCAD is an AutoCAD-inspired 2D drafting application built with **Tauri 2**, *
 - Open and closed polylines; finish with **Enter** or double-click
 - Window selection (left-to-right, fully contained) and crossing selection (right-to-left)
 - Shift-click multi-selection and additive marquee selection
-- Drag-to-move selected objects
+- Drag-to-move selected objects with snap/Ortho constraints
+- Grip editing for endpoints, vertices, radius/arc handles, dimension points, and text position
 - Duplicate and delete selection
-- Undo/redo history (view-setting toggles do not enter undo history)
+- Undo/redo restores geometry while preserving the current view settings
 - Rotate selection around a shared base point from the Properties panel or command line
 
 ### Precision
@@ -35,7 +36,7 @@ OpenCAD is an AutoCAD-inspired 2D drafting application built with **Tauri 2**, *
 - Adaptive grid that remains readable while zooming
 - Grid snap and object snap
 - Endpoint, midpoint, center, quadrant, intersection, and grid snap markers
-- Ortho constraint for line and polyline drafting
+- Ortho constraint for line/polyline drafting, grid-snapped points, and move/grip drags
 - World-coordinate readout in the status bar
 - Coordinate entry in the command line:
   - Absolute: `120,45`
@@ -46,7 +47,7 @@ OpenCAD is an AutoCAD-inspired 2D drafting application built with **Tauri 2**, *
 
 ### Layers and properties
 
-- Unlimited layers
+- Up to 1,000 layers per drawing (enforced by document validation)
 - Layer color, visibility, and lock state
 - Active/current layer workflow
 - Per-object layer assignment and color override
@@ -62,16 +63,16 @@ OpenCAD is an AutoCAD-inspired 2D drafting application built with **Tauri 2**, *
 ### Files and output
 
 - New/open/save/save-as through non-blocking native desktop dialogs
-- Versioned `.ocad.json` document format with atomic save, `.bak` backup, and startup recovery
-- **DXF import** for layers, LINE, LWPOLYLINE/POLYLINE, CIRCLE, ARC, TEXT/MTEXT, and header units, with a report of skipped entities and warnings
-- **DXF R12 (AC1009) export** with layers, LINE, LWPOLYLINE, CIRCLE, ARC, TEXT, and dimensions decomposed into geometry with arrowheads; colors use ACI
+- Versioned `.ocad.json` document format with atomic temp-file replacement, a copied `.bak` backup, and startup recovery
+- **DXF import** for layers, LINE, LWPOLYLINE/POLYLINE, CIRCLE, ARC, TEXT/MTEXT, and `$INSUNITS`; zero-bulge polylines stay one polyline while bulged segments are decomposed, with a report of skipped entities and warnings
+- **DXF R12 (AC1009) export** with layers, LINE, POLYLINE/VERTEX, CIRCLE, ARC, TEXT, and dimensions decomposed into geometry with arrowheads; colors use the full ACI palette and ByLayer/ACI 256 is preserved
 - **SVG export** with model-space coordinate transform and escaped text
 - Browser preview mode can save/open JSON downloads only; **DXF and SVG export require the desktop app**
 
 ### Workspace
 
-- Neutral steel/dark CAD theme with tabbed ribbon and compact panels
-- DPI-aware canvas rendering
+- AutoCAD-inspired dark CAD theme with tabbed ribbon, compact docked palettes, model tab, command line, and status toggles
+- DPI-aware canvas rendering with cached entity bounds, spatial snap/hit indexes, and a cached static geometry layer
 - Zoom around cursor, zoom buttons, and zoom extents
 - Command history with ArrowUp/ArrowDown recall
 - Searchable command reference with **F1**
@@ -168,6 +169,7 @@ Typing anywhere outside a text field focuses the command line; whole aliases suc
 | `GRID 25` | Set grid spacing to 25 and enable grid |
 | `SNAP 5` | Set snap spacing to 5 and enable snap |
 | `ORTHO ON` | Enable ortho mode |
+| `TEXTHEIGHT 12` | Set default text/dimension height and mark the drawing dirty |
 | `LAYER NEW Walls` | Create a layer named Walls |
 | `LAYER SET Walls` | Make Walls current |
 | `MOVE 10,5` | Move selection by 10 X and 5 Y |
@@ -286,6 +288,7 @@ Supported entity discriminators are:
 ## Known limitations
 
 - **DXF export is R12 only (AC1009):** colors use AutoCAD Color Index (ACI), not RGB; dimensions are exported as exploded line/arrow geometry rather than associative `DIMENSION` entities.
+- **Polyline bulges:** imported polylines with bulge values are converted into line and arc segments; only zero-bulge polylines remain a single polyline entity. Exported polylines use R12 `POLYLINE`/`VERTEX` records rather than `LWPOLYLINE`.
 - **No DWG support:** DWG files cannot be read or written.
 - **No blocks or layouts:** named blocks, attributes, hatch, paper-space layouts, and plot/viewport workflows are not implemented.
 - **Browser preview:** `npm run dev` can open and save JSON drawings only; DXF and SVG export require the Tauri desktop app.
@@ -298,7 +301,6 @@ See [CHANGELOG.md](./CHANGELOG.md) for release notes and [SECURITY.md](./SECURIT
 Possible next milestones:
 
 1. **Editing depth**
-   - Grip editing
    - Trim, extend, offset, fillet, chamfer
    - Interactive base-point prompts for move/copy
    - Mirror, scale, stretch, array
@@ -315,8 +317,7 @@ Possible next milestones:
    - Layer filters and layer states
    - Paper/layout spaces and viewports
 5. **Performance**
-   - Spatial index for large drawings
-   - Incremental canvas rendering
+   - Finer static-layer invalidation and incremental canvas rendering
    - Compact history patches instead of document snapshots
    - Web Workers for geometry and file parsing
 6. **Platform**
@@ -331,7 +332,7 @@ Possible next milestones:
 
 - The UI intentionally uses **no component framework or CSS framework** beyond SolidJS. This keeps the application small and the design system under direct control.
 - The canvas is a retained document rendered in immediate mode. This is appropriate for the current entity count and makes custom CAD interaction straightforward.
-- History currently stores document snapshots capped at 120 states. This is simple and reliable; large-drawing patch history is a planned optimization.
+- History currently stores geometry snapshots capped at 120 states, while view toggles are preserved across undo/redo. Dirty tracking uses a revision counter instead of serializing the whole document; compact patch history remains a planned optimization.
 - The Rust DXF reader/writer targets common 2D entities and layers. Complex blocks, associative dimensions, and paper-space layouts remain roadmap work.
 
 ---

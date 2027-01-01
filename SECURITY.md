@@ -4,10 +4,11 @@
 
 | Version | Supported |
 | --- | --- |
+| 1.1.2 | Yes |
 | 1.1.1 | Yes |
 | < 1.1.1 | No |
 
-Security fixes are released on the latest supported version only. Upgrade to 1.1.1 before reporting a vulnerability.
+Security fixes are released on the latest supported version only. Upgrade to 1.1.2 before reporting a vulnerability.
 
 ## Reporting a vulnerability
 
