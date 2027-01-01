@@ -242,6 +242,11 @@ export const cadApi = {
     await invoke<void>("clear_save_path");
   },
 
+  async clearExportPaths(): Promise<void> {
+    if (!isTauri) return;
+    await invoke<void>("clear_export_paths");
+  },
+
   async askUnsaved(action: string): Promise<UnsavedChoice> {
     const prompt = `You have unsaved changes. ${action}?`;
     if (!isTauri) return askUnsavedInBrowser(prompt);

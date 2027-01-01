@@ -388,6 +388,22 @@ export function orthoPoint(reference: Point, current: Point, enabled: boolean): 
   return { x: reference.x, y: reference.y + dy };
 }
 
+/**
+ * Applies an ortho constraint to a snapped drafting point. Object snaps keep
+ * their exact target, while free and grid-snapped points are constrained to
+ * the horizontal or vertical axis through the reference point.
+ */
+export function applyOrthoToSnap(
+  point: Point,
+  snapKind: SnapKind,
+  reference: Point | null | undefined,
+  enabled: boolean,
+): Point {
+  if (!enabled || !reference) return point;
+  if (snapKind !== "none" && snapKind !== "grid") return point;
+  return orthoPoint(reference, point, true);
+}
+
 function getEntityGrid(doc: CadDocument, textHeight: number) {
   const cached = entityGridCache.get(doc);
   if (cached) return cached;

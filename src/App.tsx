@@ -199,22 +199,26 @@ export default function App() {
     window.addEventListener("beforeunload", beforeUnloadHandler);
 
     // Native window close: intercept, run the Save/Discard/Cancel guard once,
-    // then allow the close on the second event via the `allowed` flag.
+    // then force-destroy the window so the close request cannot loop.
     if (isTauri) {
-      let allowed = false;
+      let confirmingClose = false;
       void getCurrentWindow()
         .onCloseRequested((event) => {
-          if (allowed) return;
           event.preventDefault();
+          if (confirmingClose) return;
+          confirmingClose = true;
           void (async () => {
-            const canClose = await cad.confirmUnsaved("close OpenCAD");
-            if (canClose) {
-              allowed = true;
-              try {
-                await getCurrentWindow().close();
-              } catch {
-                allowed = false;
+            try {
+              const canClose = await cad.confirmUnsaved("close OpenCAD");
+              if (canClose) {
+                // Force-destroy instead of calling close() again: close() only
+                // re-emits closeRequested and a stale flag can block it forever.
+                await getCurrentWindow().destroy();
               }
+            } catch {
+              // Leave the window open so the user can retry or save manually.
+            } finally {
+              confirmingClose = false;
             }
           })();
         })

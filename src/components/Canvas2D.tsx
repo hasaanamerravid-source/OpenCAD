@@ -42,6 +42,7 @@ type DragState =
   | {
       kind: "move";
       pointerId: number;
+      startPointer: Point;
       startWorld: Point;
       currentWorld: Point;
       ids: string[];
@@ -52,6 +53,7 @@ type DragState =
       pointerId: number;
       entityId: string;
       handleIndex: number;
+      startPointer: Point;
       startWorld: Point;
       currentWorld: Point;
       moved: boolean;
@@ -311,6 +313,26 @@ function normalizedSignedSweep(sweep: number, sign: number): number {
   while (value * direction < 0) value += direction * TAU;
   while (value * direction > TAU) value -= direction * TAU;
   return value;
+}
+
+function gripOrthoReference(entity: Entity, handleIndex: number, fallback: Point): Point {
+  switch (entity.type) {
+    case "line":
+      return handleIndex === 0 ? entity.end : entity.start;
+    case "polyline":
+      if (handleIndex > 0 && entity.points[handleIndex - 1]) {
+        return entity.points[handleIndex - 1];
+      }
+      if (entity.points[handleIndex + 1]) return entity.points[handleIndex + 1];
+      return fallback;
+    case "circle":
+    case "arc":
+      return entity.center;
+    case "dimension":
+      return handleIndex === 0 ? entity.end : entity.start;
+    case "text":
+      return fallback;
+  }
 }
 
 function applyGrip(entity: Entity, handleIndex: number, target: Point): Entity | null {
@@ -956,14 +978,16 @@ export function Canvas2D() {
       cad.updatePointer(raw);
       const grip = event.shiftKey ? null : gripAt(raw);
       if (grip) {
+        const startWorld = cad.resolveDragPoint(raw);
         capturePointer(canvas, event.pointerId);
         setDrag({
           kind: "grip",
           pointerId: event.pointerId,
           entityId: grip.entityId,
           handleIndex: grip.handleIndex,
-          startWorld: raw,
-          currentWorld: raw,
+          startPointer: raw,
+          startWorld,
+          currentWorld: startWorld,
           moved: false,
           preview: null,
         });
@@ -980,12 +1004,14 @@ export function Canvas2D() {
           cad.selectOnly(hit);
           ids = [hit];
         }
+        const startWorld = cad.resolveDragPoint(raw);
         capturePointer(canvas, event.pointerId);
         setDrag({
           kind: "move",
           pointerId: event.pointerId,
-          startWorld: raw,
-          currentWorld: raw,
+          startPointer: raw,
+          startWorld,
+          currentWorld: startWorld,
           ids,
           moved: false,
         });
@@ -1024,7 +1050,7 @@ export function Canvas2D() {
       return;
     }
 
-    if (currentDrag?.kind === "marquee" || currentDrag?.kind === "move") {
+    if (currentDrag?.kind === "marquee") {
       const moved =
         currentDrag.moved ||
         distance(raw, currentDrag.startWorld) * cad.viewport().scale > 3;
@@ -1032,13 +1058,26 @@ export function Canvas2D() {
       return;
     }
 
-    if (currentDrag?.kind === "grip") {
+    if (currentDrag?.kind === "move") {
+      const target = cad.resolveDragPoint(raw, currentDrag.startWorld);
       const moved =
         currentDrag.moved ||
-        distance(raw, currentDrag.startWorld) * cad.viewport().scale > 3;
+        distance(raw, currentDrag.startPointer) * cad.viewport().scale > 3;
+      setDrag({ ...currentDrag, currentWorld: target, moved });
+      return;
+    }
+
+    if (currentDrag?.kind === "grip") {
       const entity = cad.doc().entities.find((candidate) => candidate.id === currentDrag.entityId);
-      const preview = moved && entity ? applyGrip(entity, currentDrag.handleIndex, raw) : null;
-      setDrag({ ...currentDrag, currentWorld: raw, moved, preview });
+      const reference = entity
+        ? gripOrthoReference(entity, currentDrag.handleIndex, currentDrag.startWorld)
+        : currentDrag.startWorld;
+      const target = cad.resolveDragPoint(raw, reference);
+      const moved =
+        currentDrag.moved ||
+        distance(raw, currentDrag.startPointer) * cad.viewport().scale > 3;
+      const preview = moved && entity ? applyGrip(entity, currentDrag.handleIndex, target) : null;
+      setDrag({ ...currentDrag, currentWorld: target, moved, preview });
       return;
     }
 

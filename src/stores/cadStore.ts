@@ -54,7 +54,7 @@ import {
   uid,
   type CoordinateParseResult,
 } from "../lib/geometry";
-import { orthoPoint, snapPoint } from "../lib/snap";
+import { applyOrthoToSnap, snapPoint } from "../lib/snap";
 import {
   computeFitViewport,
   panViewportByScreen,
@@ -101,19 +101,39 @@ const BOOLEAN_MESSAGES: Record<BooleanSetting, [string, string]> = {
   showLineWeights: ["Line weights on", "Line weights off"],
 };
 
-function contentKey(document: CadDocument): string {
-  // View settings (including textHeight) and modifiedAt must never affect dirty state.
-  return JSON.stringify({
-    id: document.id,
-    name: document.name,
-    format: document.format,
-    version: document.version,
-    units: document.units,
-    createdAt: document.createdAt,
-    layers: document.layers,
-    entities: document.entities,
-    metadata: document.metadata,
-  });
+type ViewSettingKey =
+  | "gridEnabled"
+  | "gridSpacing"
+  | "snapEnabled"
+  | "snapSpacing"
+  | "objectSnapEnabled"
+  | "orthoEnabled"
+  | "polarEnabled"
+  | "showLineWeights";
+
+const VIEW_SETTING_KEYS: readonly ViewSettingKey[] = [
+  "gridEnabled",
+  "gridSpacing",
+  "snapEnabled",
+  "snapSpacing",
+  "objectSnapEnabled",
+  "orthoEnabled",
+  "polarEnabled",
+  "showLineWeights",
+];
+
+/** Restores a content snapshot while keeping the user's current view settings. */
+function withCurrentViewSettings(
+  restored: CadDocument,
+  current: CadDocument,
+): CadDocument {
+  if (restored === current) return current;
+  const settings: DocumentSettings = { ...restored.settings };
+  for (const key of VIEW_SETTING_KEYS) {
+    (settings as Record<ViewSettingKey, DocumentSettings[ViewSettingKey]>)[key] =
+      current.settings[key];
+  }
+  return { ...restored, settings };
 }
 
 function normalizeDocument(input: CadDocument): CadDocument {
@@ -154,9 +174,10 @@ const [cursorWorld, setCursorWorld] = createSignal<Point | null>(null);
 const [snapResult, setSnapResult] = createSignal<SnapResult | null>(null);
 const [draft, setDraft] = createSignal<DraftState | null>(null);
 const [filePath, setFilePath] = createSignal<string | null>(null);
-const [savedContentKey, setSavedContentKey] = createSignal<string | null>(
-  contentKey(initialDocument),
-);
+let contentRevision = 1;
+let savedRevision: number | null = 1;
+const pastRevisions: number[] = [];
+const futureRevisions: number[] = [];
 const [dirty, setDirty] = createSignal(false);
 const [busy, setBusy] = createSignal(false);
 const compactWorkspace = typeof window !== "undefined" && window.innerWidth < 1280;
@@ -187,8 +208,7 @@ function pushMessage(text: string, kind: ChatMessage["kind"] = "info"): void {
 }
 
 function syncDirty(): void {
-  const saved = savedContentKey();
-  setDirty(saved !== null && contentKey(doc()) !== saved);
+  setDirty(savedRevision === null || contentRevision !== savedRevision);
 }
 
 function layerMapFor(document: CadDocument): Map<string, Layer> {
@@ -227,8 +247,12 @@ function commit(
   const current = doc();
   if (next === current) return;
   setPast((history) => [...history, current].slice(-120));
+  pastRevisions.push(contentRevision);
+  if (pastRevisions.length > 120) pastRevisions.shift();
+  contentRevision += 1;
   setDoc(next);
   setFuture([]);
+  futureRevisions.length = 0;
   syncDirty();
   pruneSelection(next);
   if (message) pushMessage(message, kind);
@@ -243,17 +267,24 @@ function applyViewSettings(
   if (message) pushMessage(message, "info");
 }
 
-function resetWorkspace(next: CadDocument, path: string | null): void {
+function resetWorkspace(
+  next: CadDocument,
+  path: string | null,
+  options: { markDirty?: boolean } = {},
+): void {
   const normalized = normalizeDocument(next);
   setDoc(normalized);
   setPast([]);
   setFuture([]);
+  pastRevisions.length = 0;
+  futureRevisions.length = 0;
+  contentRevision += 1;
+  savedRevision = options.markDirty ? null : contentRevision;
   setSelectedIds([]);
   setDraft(null);
   setSnapResult(null);
   setFilePath(path);
-  setSavedContentKey(contentKey(normalized));
-  setDirty(false);
+  setDirty(Boolean(options.markDirty));
   setActiveLayerId(normalized.layers[0]?.id ?? DEFAULT_LAYER_ID);
   setViewport(
     computeFitViewport(normalized, canvasSize(), 96, normalized.settings.textHeight),
@@ -315,12 +346,25 @@ function reportImportResult(result: OpenFileResult): void {
 
 function applyOpenResult(result: OpenFileResult): void {
   const isDxf = result.path.toLowerCase().endsWith(".dxf");
-  resetWorkspace(result.document, isDxf ? null : result.path);
+  const isRecovery = result.path.length === 0;
+  // A recovered drawing has no saved file target, so it must stay dirty until
+  // the user explicitly saves it. DXF imports are likewise unsaved JSON until
+  // Save As; their Rust save target was cleared when the DXF was opened.
+  resetWorkspace(result.document, isDxf || isRecovery ? null : result.path, {
+    markDirty: isRecovery,
+  });
   reportImportResult(result);
+  // Any cached Rust export target belongs to the previous drawing context.
+  void cadApi.clearExportPaths().catch(() => {});
+  if (isRecovery) {
+    void cadApi.clearSavePath().catch(() => {});
+  }
   pushMessage(
-    isDxf
-      ? `Imported ${result.document.entities.length} objects from DXF. Save as OpenCAD JSON to keep changes.`
-      : `Opened ${result.path}`,
+    isRecovery
+      ? "Recovered unsaved drawing. Save to keep your work."
+      : isDxf
+        ? `Imported ${result.document.entities.length} objects from DXF. Save as OpenCAD JSON to keep changes.`
+        : `Opened ${result.path}`,
     "success",
   );
 }
@@ -372,12 +416,18 @@ function undo(): void {
     pushMessage("Nothing to undo.", "warning");
     return;
   }
+  const previousRevision = pastRevisions.pop() ?? contentRevision;
+  const current = doc();
   setPast((history) => history.slice(0, -1));
-  setFuture((history) => [doc(), ...history].slice(0, 120));
-  setDoc(previous);
-  repairActiveLayer(previous);
+  setFuture((history) => [current, ...history].slice(0, 120));
+  futureRevisions.unshift(contentRevision);
+  if (futureRevisions.length > 120) futureRevisions.pop();
+  contentRevision = previousRevision;
+  const restored = withCurrentViewSettings(previous, current);
+  setDoc(restored);
+  repairActiveLayer(restored);
   syncDirty();
-  pruneSelection(previous);
+  pruneSelection(restored);
   pushMessage("Undo.", "info");
 }
 
@@ -387,12 +437,18 @@ function redo(): void {
     pushMessage("Nothing to redo.", "warning");
     return;
   }
+  const nextRevision = futureRevisions.shift() ?? contentRevision;
+  const current = doc();
   setFuture((history) => history.slice(1));
-  setPast((history) => [...history, doc()].slice(-120));
-  setDoc(next);
-  repairActiveLayer(next);
+  setPast((history) => [...history, current].slice(-120));
+  pastRevisions.push(contentRevision);
+  if (pastRevisions.length > 120) pastRevisions.shift();
+  contentRevision = nextRevision;
+  const restored = withCurrentViewSettings(next, current);
+  setDoc(restored);
+  repairActiveLayer(restored);
   syncDirty();
-  pruneSelection(next);
+  pruneSelection(restored);
   pushMessage("Redo.", "info");
 }
 
@@ -658,6 +714,20 @@ function setSettingValue<K extends keyof DocumentSettings>(
   } else {
     message = `${SETTING_LABELS[key]} updated.`;
   }
+  if (key === "textHeight") {
+    const current = doc();
+    if (current.settings.textHeight === value) return;
+    commit(
+      {
+        ...current,
+        modifiedAt: new Date().toISOString(),
+        settings: { ...current.settings, textHeight: value as number },
+      },
+      message,
+      "info",
+    );
+    return;
+  }
   applyViewSettings({ [key]: value } as Partial<DocumentSettings>, message);
 }
 
@@ -738,16 +808,11 @@ function isDraftingTool(tool: ToolId): boolean {
   );
 }
 
-function updatePointer(raw: Point): Point {
-  setCursorWorld(raw);
-  if (!isDraftingTool(activeTool())) {
-    setSnapResult(null);
-    return raw;
-  }
+function snapToPointer(raw: Point) {
   const currentDoc = doc();
   const settings = currentDoc.settings;
   const aperture = 14 / Math.max(viewport().scale, 0.0001);
-  const result = snapPoint(raw, currentDoc, {
+  return snapPoint(raw, currentDoc, {
     grid: settings.gridEnabled,
     gridSpacing: settings.gridSpacing,
     objectSnap: settings.objectSnapEnabled,
@@ -756,22 +821,49 @@ function updatePointer(raw: Point): Point {
     aperture,
     textHeight: settings.textHeight,
   });
+}
+
+function updatePointer(raw: Point): Point {
+  setCursorWorld(raw);
+  if (!isDraftingTool(activeTool())) {
+    setSnapResult(null);
+    return raw;
+  }
+  const settings = doc().settings;
+  const result = snapToPointer(raw);
   setSnapResult(result.kind === "none" ? null : result);
 
-  let point = result.point;
   const currentDraft = draft();
+  let point = result.point;
   if (
     settings.orthoEnabled &&
-    result.kind === "none" &&
     currentDraft &&
     (activeTool() === "line" || activeTool() === "polyline") &&
     currentDraft.points.length > 0
   ) {
     const reference = currentDraft.points[currentDraft.points.length - 1];
-    point = orthoPoint(reference, point, true);
+    point = applyOrthoToSnap(point, result.kind, reference, true);
   }
   if (currentDraft) setDraft({ ...currentDraft, cursor: point });
   return point;
+}
+
+/**
+ * Resolves a pointer position for drag-move and grip editing: object/grid snap
+ * is applied first, then Ortho constrains free or grid-snapped positions to
+ * the horizontal/vertical axis through `orthoReference`.
+ */
+function resolveDragPoint(raw: Point, orthoReference?: Point | null): Point {
+  setCursorWorld(raw);
+  const settings = doc().settings;
+  const result = snapToPointer(raw);
+  setSnapResult(result.kind === "none" ? null : result);
+  return applyOrthoToSnap(
+    result.point,
+    result.kind,
+    orthoReference,
+    settings.orthoEnabled,
+  );
 }
 
 function submitPoint(inputPoint: Point, exact = false): void {
@@ -1002,9 +1094,12 @@ async function newDrawing(): Promise<void> {
   if (busy()) return;
   if (!(await confirmUnsaved("create a new drawing"))) return;
   resetWorkspace(createDefaultDocument(), null);
-  // The Rust side remembers the last save target; a new drawing must not
-  // silently overwrite the previous file on Ctrl+S.
-  await cadApi.clearSavePath().catch(() => {});
+  // The Rust side remembers the last save and export targets; a new drawing
+  // must not silently overwrite files from the previous drawing.
+  await Promise.all([
+    cadApi.clearSavePath().catch(() => {}),
+    cadApi.clearExportPaths().catch(() => {}),
+  ]);
   pushMessage("New blank drawing created.", "success");
 }
 
@@ -1012,7 +1107,10 @@ async function loadDemo(): Promise<void> {
   if (busy()) return;
   if (!(await confirmUnsaved("load the demo drawing"))) return;
   resetWorkspace(createStarterDocument(), null);
-  await cadApi.clearSavePath().catch(() => {});
+  await Promise.all([
+    cadApi.clearSavePath().catch(() => {}),
+    cadApi.clearExportPaths().catch(() => {}),
+  ]);
   pushMessage("Demo bracket drawing loaded. Use File ▸ New for a blank drawing.", "success");
 }
 
@@ -1034,6 +1132,7 @@ async function openDrawing(): Promise<void> {
 async function saveDrawing(saveAs = false): Promise<boolean> {
   if (busy()) return false;
   setBusy(true);
+  const savedRevisionAtStart = contentRevision;
   try {
     const result = await cadApi.saveDocument(doc(), saveAs);
     if (!result) {
@@ -1041,8 +1140,8 @@ async function saveDrawing(saveAs = false): Promise<boolean> {
       return false;
     }
     setFilePath(result.path);
-    setSavedContentKey(contentKey(doc()));
-    setDirty(false);
+    savedRevision = savedRevisionAtStart;
+    syncDirty();
     // The explicit file is now the durable copy; the crash-recovery copy is
     // only meant for sessions that end without a successful save.
     await cadApi.discardRecovery().catch(() => {});
@@ -1076,19 +1175,20 @@ async function exportDrawing(format: "dxf" | "svg"): Promise<boolean> {
 }
 
 async function closeWindow(): Promise<void> {
+  if (busy()) return;
+  // Confirm here and force-destroy the window: `close()` only emits another
+  // close request and can be swallowed by a stale handler, leaving the app
+  // impossible to close after cancelling once.
+  if (!(await confirmUnsaved("close OpenCAD"))) return;
   if (isTauri) {
-    // The window's onCloseRequested handler (registered in App) owns the
-    // unsaved-work guard, so this only initiates the native close request.
     try {
-      await getCurrentWindow().close();
+      await getCurrentWindow().destroy();
     } catch (error) {
       pushMessage(`Close failed: ${error instanceof Error ? error.message : String(error)}`, "error");
     }
     return;
   }
-  if (await confirmUnsaved("close OpenCAD")) {
-    window.close();
-  }
+  window.close();
 }
 
 function draftingReference(): Point {
@@ -1275,12 +1375,6 @@ const commandHandlers: Record<string, CommandHandler> = {
     else if (args[0]?.toLowerCase() === "off") setSettingValue("objectSnapEnabled", false);
     else toggleSetting("objectSnapEnabled");
   },
-  POLAR: (args) => {
-    if (args[0]?.toLowerCase() === "on") setSettingValue("polarEnabled", true);
-    else if (args[0]?.toLowerCase() === "off") setSettingValue("polarEnabled", false);
-    else toggleSetting("polarEnabled");
-  },
-  LINEWEIGHTS: () => { toggleSetting("showLineWeights"); },
   TEXTHEIGHT: (args) => {
     const height = args[0] !== undefined ? parseNumber(args[0]) : null;
     if (height !== null && height > 0) setSettingValue("textHeight", height);
@@ -1434,6 +1528,7 @@ export const cad = {
   setCommandDraft,
   // Lifecycle/history
   initializeApp,
+  applyOpenResult,
   undo,
   redo,
   confirmUnsaved,
@@ -1467,6 +1562,7 @@ export const cad = {
   setTool,
   escapeCommand,
   updatePointer,
+  resolveDragPoint,
   submitPoint,
   finishPolyline,
   finishActiveCommand,

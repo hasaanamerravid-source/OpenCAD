@@ -157,3 +157,63 @@ describe("ROTATE", () => {
     expect(new Set(starts).size).toBeGreaterThan(1);
   });
 });
+
+describe("precision constraints and dead commands", () => {
+  it("applies ortho to grid-snapped drafting points", () => {
+    const original = cad.doc().settings;
+    cad.setTool("line");
+    submit({ x: 0, y: 0 });
+    cad.setSettingValue("snapEnabled", true);
+    cad.setSettingValue("snapSpacing", 5);
+    cad.setSettingValue("objectSnapEnabled", false);
+    cad.setSettingValue("orthoEnabled", true);
+    const point = cad.updatePointer({ x: 10.2, y: 4.2 });
+    expect(point.x).toBeCloseTo(10, 6);
+    expect(point.y).toBeCloseTo(0, 6);
+    cad.escapeCommand();
+    cad.escapeCommand();
+    cad.setSettingValue("snapEnabled", original.snapEnabled);
+    cad.setSettingValue("snapSpacing", original.snapSpacing);
+    cad.setSettingValue("objectSnapEnabled", original.objectSnapEnabled);
+    cad.setSettingValue("orthoEnabled", original.orthoEnabled);
+  });
+
+  it("resolves drag and grip points through snap and ortho", () => {
+    const original = cad.doc().settings;
+    cad.setSettingValue("snapEnabled", true);
+    cad.setSettingValue("snapSpacing", 5);
+    cad.setSettingValue("objectSnapEnabled", false);
+    cad.setSettingValue("orthoEnabled", true);
+    const snapped = cad.resolveDragPoint({ x: 10.2, y: 4.2 });
+    expect(snapped.x).toBeCloseTo(10, 6);
+    expect(snapped.y).toBeCloseTo(5, 6);
+    const constrained = cad.resolveDragPoint({ x: 10.2, y: 4.2 }, { x: 0, y: 0 });
+    expect(constrained.x).toBeCloseTo(10, 6);
+    expect(constrained.y).toBeCloseTo(0, 6);
+    cad.setSettingValue("snapEnabled", original.snapEnabled);
+    cad.setSettingValue("snapSpacing", original.snapSpacing);
+    cad.setSettingValue("objectSnapEnabled", original.objectSnapEnabled);
+    cad.setSettingValue("orthoEnabled", original.orthoEnabled);
+  });
+
+  it("does not advertise POLAR or LINEWEIGHTS commands that are not implemented", async () => {
+    await cad.executeCommand("POLAR");
+    expect(lastText()).toContain("Unknown command: POLAR");
+    await cad.executeCommand("LINEWEIGHTS");
+    expect(lastText()).toContain("Unknown command: LINEWEIGHTS");
+  });
+});
+
+describe("undo preserves view settings", () => {
+  it("keeps grid/snap toggles made after a geometry edit when undoing", () => {
+    const line = drawLine();
+    const beforeToggle = cad.doc().settings.gridEnabled;
+    cad.toggleSetting("gridEnabled");
+    const afterToggle = cad.doc().settings.gridEnabled;
+    expect(afterToggle).toBe(!beforeToggle);
+    cad.undo();
+    expect(cad.doc().entities.some((entity) => entity.id === line.id)).toBe(false);
+    expect(cad.doc().settings.gridEnabled).toBe(afterToggle);
+    cad.toggleSetting("gridEnabled");
+  });
+});
