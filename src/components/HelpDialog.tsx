@@ -52,6 +52,7 @@ const commands: Array<[string, string]> = [
   ["GRID [ON|OFF|spacing]", "Control the adaptive grid"],
   ["SNAP [ON|OFF|spacing]", "Control grid snapping"],
   ["ORTHO / OSNAP", "Toggle orthogonal and object snapping"],
+  ["TEXTHEIGHT value", "Set the default text and dimension height"],
   ["LAYER NEW|SET|OFF|LOCK", "Create and manage layers"],
   ["EXPORT DXF|SVG", "Export the current drawing (desktop app)"],
   ["DEMO", "Load the sample bracket drawing"],

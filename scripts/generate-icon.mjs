@@ -1,5 +1,6 @@
-// Generates the simple OpenCAD app icon as a dependency-free 1024×1024 PNG.
-// The mark is a neutral steel tile with a geometric drafting compass/crosshair.
+// Generates the OpenCAD app icon as a dependency-free 1024×1024 PNG.
+// Flat crimson tile with a white geometric drafting "A" mark, matching
+// public/icon.svg and src/components/BrandMark.tsx.
 import { deflateSync } from "node:zlib";
 import { writeFileSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -10,21 +11,46 @@ const pixels = new Uint8Array(SIZE * SIZE * 4);
 
 function blend(x, y, color, alpha = 1) {
   if (x < 0 || y < 0 || x >= SIZE || y >= SIZE) return;
-  const i = (y * SIZE + x) * 4;
+  const i = (Math.floor(y) * SIZE + Math.floor(x)) * 4;
   const a = Math.max(0, Math.min(1, alpha * (color[3] ?? 255) / 255));
   if (a === 0) return;
   pixels[i] = Math.round(color[0] * a + pixels[i] * (1 - a));
   pixels[i + 1] = Math.round(color[1] * a + pixels[i + 1] * (1 - a));
   pixels[i + 2] = Math.round(color[2] * a + pixels[i + 2] * (1 - a));
-  pixels[i + 3] = 255;
+  pixels[i + 3] = Math.round(pixels[i + 3] * (1 - a) + 255 * a);
 }
 
-function roundedRect(x0, y0, x1, y1, r, color) {
-  for (let y = y0; y < y1; y++) {
-    for (let x = x0; x < x1; x++) {
-      const dx = Math.max(x0 + r - x, 0, x - (x1 - r - 1));
-      const dy = Math.max(y0 + r - y, 0, y - (y1 - r - 1));
-      if (dx * dx + dy * dy <= r * r) blend(x, y, color);
+function mix(a, b, t) {
+  return [
+    Math.round(a[0] + (b[0] - a[0]) * t),
+    Math.round(a[1] + (b[1] - a[1]) * t),
+    Math.round(a[2] + (b[2] - a[2]) * t),
+    255,
+  ];
+}
+
+function roundedRect(x0, y0, x1, y1, r, topColor, bottomColor = topColor) {
+  for (let y = Math.floor(y0); y < y1; y++) {
+    for (let x = Math.floor(x0); x < x1; x++) {
+      const dx = Math.max(x0 + r - x - 0.5, 0, x + 0.5 - (x1 - r));
+      const dy = Math.max(y0 + r - y - 0.5, 0, y + 0.5 - (y1 - r));
+      const dist = Math.hypot(dx, dy) - r;
+      if (dist <= 0.5) {
+        const color = mix(topColor, bottomColor, (y - y0) / (y1 - y0));
+        blend(x, y, color, Math.min(1, 0.5 - dist));
+      }
+    }
+  }
+}
+
+function disc(cx, cy, radius, color) {
+  const outer = Math.ceil(radius + 1);
+  for (let y = Math.floor(cy - outer); y <= Math.ceil(cy + outer); y++) {
+    for (let x = Math.floor(cx - outer); x <= Math.ceil(cx + outer); x++) {
+      const d = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
+      if (d <= radius + 0.5) {
+        blend(x, y, color, Math.min(1, radius + 0.5 - d));
+      }
     }
   }
 }
@@ -41,41 +67,37 @@ function line(x0, y0, x1, y1, width, color) {
 
   for (let y = minY; y <= maxY; y++) {
     for (let x = minX; x <= maxX; x++) {
-      const t = Math.max(0, Math.min(1, ((x - x0) * vx + (y - y0) * vy) / len2));
+      const t = Math.max(0, Math.min(1, ((x + 0.5 - x0) * vx + (y + 0.5 - y0) * vy) / len2));
       const px = x0 + t * vx;
       const py = y0 + t * vy;
-      const d = Math.hypot(x - px, y - py);
-      if (d <= radius) blend(x, y, color, Math.min(1, radius - d + 0.5));
+      const d = Math.hypot(x + 0.5 - px, y + 0.5 - py);
+      if (d <= radius + 0.5) blend(x, y, color, Math.min(1, radius + 0.5 - d));
     }
   }
 }
 
-function ring(xc, yc, radius, width, color) {
-  const outer = radius + width / 2 + 1;
-  for (let y = Math.floor(yc - outer); y <= Math.ceil(yc + outer); y++) {
-    for (let x = Math.floor(xc - outer); x <= Math.ceil(xc + outer); x++) {
-      const d = Math.abs(Math.hypot(x - xc, y - yc) - radius);
-      if (d <= width / 2) blend(x, y, color, Math.min(1, width / 2 - d + 0.5));
-    }
-  }
-}
+// Icon proportions mirror the 64-unit SVG viewBox: tile 1..63 with r=11.25,
+// strokes rounded and optically centered.
+const scale = SIZE / 64;
+const white = [255, 255, 255, 255];
 
-const tile = [27, 36, 48, 255];
-const tileEdge = [90, 169, 255, 96];
-const accent = [90, 169, 255, 255];
-const pale = [232, 234, 237, 255];
+// Tile: crimson with a restrained vertical gradient.
+roundedRect(40, 40, 984, 984, 180, [207, 54, 48, 255], [170, 32, 33, 255]);
 
-// Flat rounded application tile.
-roundedRect(32, 32, 992, 992, 208, tile);
-ring(512, 512, 466, 6, tileEdge);
-
-// Geometric drafting compass / crosshair mark (no letter monogram).
-ring(512, 512, 276, 34, accent);
-line(512, 136, 512, 300, 28, pale);
-line(512, 724, 512, 888, 28, pale);
-line(136, 512, 300, 512, 28, pale);
-line(724, 512, 888, 512, 28, pale);
-ring(512, 512, 46, 40, pale);
+// Drafting "A": two angled legs with a dimension crossbar.
+const legWidth = 5.4 * scale;
+const barWidth = 4.4 * scale;
+const apex = { x: 32 * scale, y: 14 * scale };
+const leftFoot = { x: 19 * scale, y: 50 * scale };
+const rightFoot = { x: 45 * scale, y: 50 * scale };
+line(leftFoot.x, leftFoot.y, apex.x, apex.y, legWidth, white);
+line(apex.x, apex.y, rightFoot.x, rightFoot.y, legWidth, white);
+disc(leftFoot.x, leftFoot.y, legWidth / 2, white);
+disc(rightFoot.x, rightFoot.y, legWidth / 2, white);
+disc(apex.x, apex.y, legWidth / 2, white);
+line(24.7 * scale, 38.5 * scale, 39.3 * scale, 38.5 * scale, barWidth, white);
+disc(24.7 * scale, 38.5 * scale, barWidth / 2, white);
+disc(39.3 * scale, 38.5 * scale, barWidth / 2, white);
 
 // PNG encoding.
 const crcTable = new Uint32Array(256);

@@ -27,23 +27,29 @@ export function LayerPanel() {
   }
 
   return (
-    <aside class="side-panel layers-panel" aria-label="Layers">
+    <aside class="side-panel layers-panel" aria-label="Layer Properties Manager">
       <header class="panel-header">
         <div class="panel-title">
-          <Icon name="layers" size={17} />
-          <h2>Layers</h2>
-          <span class="count-badge">{cad.doc().layers.length}</span>
+          <Icon name="layers" size={15} />
+          <h2>Layer Properties Manager</h2>
         </div>
-        <IconButton name="close" label="Hide layers panel" size={15} onClick={() => cad.setLeftPanelOpen(false)} />
+        <IconButton name="close" label="Hide Layer Properties Manager" size={14} onClick={() => cad.setLeftPanelOpen(false)} />
       </header>
 
       <div class="layer-current">
-        <span class="layer-current-label">Current</span>
+        <span class="layer-current-label">Current layer</span>
         <span
           class="layer-current-swatch"
           style={{ background: cad.activeLayer()?.color ?? "#64748b" }}
         />
         <strong>{cad.activeLayer()?.name ?? "—"}</strong>
+      </div>
+
+      <div class="layer-list-header" aria-hidden="true">
+        <span />
+        <span />
+        <span>Name</span>
+        <span class="layer-list-color-head" title="Color">Color</span>
       </div>
 
       <div class="layer-list" role="listbox" aria-label="Drawing layers">
@@ -63,17 +69,24 @@ export function LayerPanel() {
                 role="option"
                 aria-selected={active()}
               >
-                <label class="layer-color" title="Change layer color">
-                  <input
-                    type="color"
-                    value={layer.color}
-                    aria-label={`Color for ${layer.name}`}
-                    onChange={(event) =>
-                      cad.updateLayer({ ...layer, color: event.currentTarget.value })
-                    }
-                  />
-                  <span style={{ background: layer.color }} />
-                </label>
+                <button
+                  type="button"
+                  class={`layer-icon ${layer.visible ? "" : "muted"}`}
+                  title={layer.visible ? "Turn layer off" : "Turn layer on"}
+                  aria-label={layer.visible ? `Hide ${layer.name}` : `Show ${layer.name}`}
+                  onClick={() => cad.toggleLayerVisible(layer.id)}
+                >
+                  <Icon name={layer.visible ? "eye" : "eyeOff"} size={14} />
+                </button>
+                <button
+                  type="button"
+                  class={`layer-icon ${layer.locked ? "warning" : ""}`}
+                  title={layer.locked ? "Unlock layer" : "Lock layer"}
+                  aria-label={layer.locked ? `Unlock ${layer.name}` : `Lock ${layer.name}`}
+                  onClick={() => cad.toggleLayerLock(layer.id)}
+                >
+                  <Icon name={layer.locked ? "lock" : "unlock"} size={13} />
+                </button>
 
                 <div class="layer-name-button">
                   <Show
@@ -87,7 +100,7 @@ export function LayerPanel() {
                         title="Set current layer; double-click to rename"
                       >
                         <span class="layer-name-text">{layer.name}</span>
-                        <span class="layer-entity-count">{count()}</span>
+                        <span class="layer-entity-count" title={`${count()} object(s)`}>{count()}</span>
                       </button>
                     }
                   >
@@ -114,26 +127,17 @@ export function LayerPanel() {
                   </Show>
                 </div>
 
-                <div class="layer-row-actions">
-                  <button
-                    type="button"
-                    class={`layer-icon ${layer.visible ? "" : "muted"}`}
-                    title={layer.visible ? "Hide layer" : "Show layer"}
-                    aria-label={layer.visible ? `Hide ${layer.name}` : `Show ${layer.name}`}
-                    onClick={() => cad.toggleLayerVisible(layer.id)}
-                  >
-                    <Icon name={layer.visible ? "eye" : "eyeOff"} size={15} />
-                  </button>
-                  <button
-                    type="button"
-                    class={`layer-icon ${layer.locked ? "warning" : ""}`}
-                    title={layer.locked ? "Unlock layer" : "Lock layer"}
-                    aria-label={layer.locked ? `Unlock ${layer.name}` : `Lock ${layer.name}`}
-                    onClick={() => cad.toggleLayerLock(layer.id)}
-                  >
-                    <Icon name={layer.locked ? "lock" : "unlock"} size={14} />
-                  </button>
-                </div>
+                <label class="layer-color" title="Change layer color">
+                  <input
+                    type="color"
+                    value={layer.color}
+                    aria-label={`Color for ${layer.name}`}
+                    onChange={(event) =>
+                      cad.updateLayer({ ...layer, color: event.currentTarget.value })
+                    }
+                  />
+                  <span style={{ background: layer.color }} />
+                </label>
               </div>
             );
           }}
@@ -147,7 +151,7 @@ export function LayerPanel() {
           title="Create a new layer"
           onClick={() => cad.addLayer()}
         >
-          <Icon name="plus" size={15} /> New layer
+          <Icon name="plus" size={13} /> New Layer
         </button>
         <button
           class="btn small danger"
@@ -155,7 +159,7 @@ export function LayerPanel() {
           title="Delete the current layer (only when it has no objects)"
           onClick={deleteCurrentLayer}
         >
-          <Icon name="trash" size={15} /> Delete current layer
+          <Icon name="trash" size={13} /> Delete
         </button>
       </footer>
     </aside>

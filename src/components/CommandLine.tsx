@@ -1,6 +1,5 @@
 import { createEffect, createSignal, For, onCleanup, onMount } from "solid-js";
 import { cad } from "../stores/cadStore";
-import { Icon } from "./Icons";
 
 type RotationState = {
   awaitingBasePoint?: boolean;
@@ -62,36 +61,42 @@ function rotateBasePointActive(): boolean {
 }
 
 function promptText(): string {
-  if (rotateBasePointActive()) return "ROTATE: base point";
+  if (rotateBasePointActive()) return "Specify base point:";
   const tool = cad.activeTool();
   const draft = cad.draft();
   switch (tool) {
     case "line":
-      return draft?.points.length ? "LINE: next point" : "LINE: first point";
+      return draft?.points.length
+        ? "Specify next point or [Undo]:"
+        : "Specify first point:";
     case "polyline":
       return draft?.points.length
-        ? "PLINE: next point / Close / Undo / Enter"
-        : "PLINE: first point / Enter to finish";
+        ? "Specify next point or [Close/Undo]:"
+        : "Specify start point:";
     case "rectangle":
-      return draft?.points.length ? "RECT: opposite corner" : "RECT: first corner";
+      return draft?.points.length
+        ? "Specify other corner point:"
+        : "Specify first corner point:";
     case "circle":
-      return draft?.points.length ? "CIRCLE: radius point" : "CIRCLE: center";
+      return draft?.points.length
+        ? "Specify radius of circle:"
+        : "Specify center point for circle:";
     case "arc":
-      if (!draft?.points.length) return "ARC: start point";
-      if (draft.points.length === 1) return "ARC: through point";
-      return "ARC: end point";
+      if (!draft?.points.length) return "Specify start point of arc:";
+      if (draft.points.length === 1) return "Specify second point of arc:";
+      return "Specify end point of arc:";
     case "text":
-      return "TEXT: insertion point";
+      return "Specify insertion point:";
     case "dimension":
-      if (!draft?.points.length) return "DIM: first extension origin";
-      if (draft.points.length === 1) return "DIM: second extension origin";
-      return "DIM: dimension line location";
+      if (!draft?.points.length) return "Specify first extension line origin:";
+      if (draft.points.length === 1) return "Specify second extension line origin:";
+      return "Specify dimension line location:";
     case "erase":
-      return "ERASE: select object";
+      return "Select object:";
     case "pan":
-      return "PAN: drag";
+      return "Drag to pan. Press Esc to exit:";
     default:
-      return "Command";
+      return "Command:";
   }
 }
 
@@ -151,28 +156,6 @@ export function CommandLine() {
         <For each={cad.messages()}>
           {(message) => (
             <div class={`command-message ${message.kind}`}>
-              <span class="message-time">
-                {new Date(message.time).toLocaleTimeString([], {
-                  hour: "2-digit",
-                  minute: "2-digit",
-                  second: "2-digit",
-                  hour12: false,
-                })}
-              </span>
-              <span class="message-prefix">
-                <Icon
-                  name={
-                    message.kind === "command"
-                      ? "command"
-                      : message.kind === "error"
-                        ? "close"
-                        : message.kind === "success"
-                          ? "check"
-                          : "info"
-                  }
-                  size={11}
-                />
-              </span>
               <span class="message-text">{message.text}</span>
             </div>
           )}
@@ -181,7 +164,6 @@ export function CommandLine() {
 
       <form class="command-input-row" onSubmit={submit}>
         <span class="command-prompt">{promptText()}</span>
-        <Icon name="command" size={16} class="command-icon" />
         <input
           ref={inputRef}
           id="command-input"
@@ -191,7 +173,7 @@ export function CommandLine() {
           value={value()}
           spellcheck={false}
           autocomplete="off"
-          placeholder="Type a command or coordinates — Enter runs; on an empty line Enter or Space repeats/finishes"
+          placeholder="Type a command"
           aria-label="Command input"
           onInput={(event) => setValue(event.currentTarget.value)}
           onKeyDown={(event) => {

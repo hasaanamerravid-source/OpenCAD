@@ -248,6 +248,11 @@ export default function App() {
 
         <main class="center-column">
           <Canvas2D />
+          <div class="layout-strip" role="tablist" aria-label="Model and layout tabs">
+            <button type="button" class="layout-tab active" role="tab" aria-selected="true">
+              Model
+            </button>
+          </div>
           <CommandLine />
         </main>
 

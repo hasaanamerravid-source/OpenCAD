@@ -24,68 +24,82 @@ export function StatusBar() {
   return (
     <footer class="status-bar" aria-label="Drawing status">
       <div class="status-group status-left">
-        <span class={`status-state ${saveState()}`}>
+        <span class={`status-state ${saveState()}`} title={cad.filePath() ?? "Drawing has not been saved yet"}>
           <span class="status-dot" />
           {saveLabel()}
         </span>
         <span class="status-divider" />
-        <span class="status-item">
-          Layer <strong>{cad.activeLayer()?.name ?? "—"}</strong>
+        <span
+          class="coordinate-group"
+          aria-label={`Cursor coordinates: ${coordinate() ? coordinate()!.x.toFixed(2) : "0.00"}, ${coordinate() ? coordinate()!.y.toFixed(2) : "0.00"}`}
+        >
+          <span class="coord-value">{coordinate() ? formatNumber(coordinate()!.x, 2) : "0.00"}</span>
+          <span class="coord-sep">,</span>
+          <span class="coord-value">{coordinate() ? formatNumber(coordinate()!.y, 2) : "0.00"}</span>
+          <span class="coord-sep coord-extra">,</span>
+          <span class="coord-value coord-extra">0.00</span>
         </span>
         <span class="status-divider" />
-        <span class="status-item units">{cad.doc().units.toUpperCase()}</span>
-      </div>
-
-      <div class="status-group coordinate-group" aria-label="Cursor coordinates">
-        <span class="coord-axis x">X</span>
-        <span class="coord-value">{coordinate() ? formatNumber(coordinate()!.x, 2) : "0.00"}</span>
-        <span class="coord-axis y">Y</span>
-        <span class="coord-value">{coordinate() ? formatNumber(coordinate()!.y, 2) : "0.00"}</span>
+        <span class="status-item units" title="Drawing units">{cad.doc().units.toUpperCase()}</span>
+        <span class="status-item layer-status" title="Current layer">
+          Layer: <strong>{cad.activeLayer()?.name ?? "—"}</strong>
+        </span>
       </div>
 
       <div class="status-group status-right">
+        <span class="status-mode" title="Model space">MODEL</span>
+        <span class="status-divider" />
         <button
           type="button"
           class={`status-toggle ${settings().gridEnabled ? "active" : ""}`}
-          title="Toggle grid (F7)"
+          title="Grid (F7)"
+          aria-label="Toggle grid (F7)"
+          aria-pressed={settings().gridEnabled}
           onClick={() => cad.toggleSetting("gridEnabled")}
         >
-          GRID
+          <Icon name="grid" size={15} />
         </button>
         <button
           type="button"
           class={`status-toggle ${settings().snapEnabled ? "active" : ""}`}
-          title="Toggle snap (F9)"
+          title="Snap (F9)"
+          aria-label="Toggle snap (F9)"
+          aria-pressed={settings().snapEnabled}
           onClick={() => cad.toggleSetting("snapEnabled")}
         >
-          SNAP
+          <Icon name="snap" size={15} />
         </button>
         <button
           type="button"
           class={`status-toggle ${settings().objectSnapEnabled ? "active" : ""}`}
-          title="Toggle object snap (F3)"
+          title="Object Snap (F3)"
+          aria-label="Toggle object snap (F3)"
+          aria-pressed={settings().objectSnapEnabled}
           onClick={() => cad.toggleSetting("objectSnapEnabled")}
         >
-          OSNAP
+          <Icon name="osnap" size={15} />
         </button>
         <button
           type="button"
           class={`status-toggle ${settings().orthoEnabled ? "active" : ""}`}
-          title="Toggle ortho (F8)"
+          title="Ortho (F8)"
+          aria-label="Toggle ortho (F8)"
+          aria-pressed={settings().orthoEnabled}
           onClick={() => cad.toggleSetting("orthoEnabled")}
         >
-          ORTHO
+          <Icon name="ortho" size={15} />
         </button>
         <span class="status-divider" />
+        <span class="status-item scale-label" title="Annotation scale">1:1</span>
         <span class="status-item zoom-value" title="Current zoom">
           {formatZoom(cad.viewport().scale)}
         </span>
-        <span class="status-item object-count">{cad.doc().entities.length} OBJ</span>
+        <span class="status-divider" />
         <button
           type="button"
           class={`status-icon ${cad.leftPanelOpen() ? "active" : ""}`}
-          title="Toggle layers panel"
-          aria-label="Toggle layers panel"
+          title="Layer Properties Manager"
+          aria-label="Toggle Layer Properties Manager"
           onClick={() => cad.setLeftPanelOpen(!cad.leftPanelOpen())}
         >
           <Icon name="layers" size={15} />
@@ -93,8 +107,8 @@ export function StatusBar() {
         <button
           type="button"
           class={`status-icon ${cad.rightPanelOpen() ? "active" : ""}`}
-          title="Toggle properties panel"
-          aria-label="Toggle properties panel"
+          title="Properties"
+          aria-label="Toggle Properties panel"
           onClick={() => cad.setRightPanelOpen(!cad.rightPanelOpen())}
         >
           <Icon name="properties" size={15} />

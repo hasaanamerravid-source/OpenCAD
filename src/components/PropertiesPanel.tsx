@@ -1,6 +1,6 @@
 import { createMemo, For, Show } from "solid-js";
 import { cad } from "../stores/cadStore";
-import { NumberField, Section, SelectField, TextField } from "./controls";
+import { IconButton, NumberField, Section, SelectField, TextField } from "./controls";
 import { Icon } from "./Icons";
 import {
   degreesToRadians,
@@ -88,7 +88,7 @@ export function PropertiesPanel() {
           <Icon name="properties" size={17} />
           <h2>Properties</h2>
         </div>
-        <Icon name="close" size={15} class="panel-header-icon" onClick={() => cad.setRightPanelOpen(false)} />
+        <IconButton name="close" label="Hide Properties" size={14} onClick={() => cad.setRightPanelOpen(false)} />
       </header>
 
       <div class="properties-scroll">
@@ -405,6 +405,12 @@ export function PropertiesPanel() {
                 onCommit={(snapSpacing) => cad.setSettingValue("snapSpacing", snapSpacing)}
               />
             </div>
+            <NumberField
+              label="Text height"
+              min={0.5}
+              value={cad.doc().settings.textHeight}
+              onCommit={(textHeight) => cad.setSettingValue("textHeight", textHeight)}
+            />
           </Section>
         </Show>
       </div>

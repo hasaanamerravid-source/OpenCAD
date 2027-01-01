@@ -30,7 +30,7 @@ const helpApi = cad as unknown as CadHelpApi;
 
 export function TitleBar() {
   const [openMenu, setOpenMenu] = createSignal<string | null>(null);
-  let rootRef: HTMLElement | undefined;
+  let rootRef: HTMLDivElement | undefined;
 
   onMount(() => {
     const onPointerDown = (event: PointerEvent) => {
@@ -65,15 +65,15 @@ export function TitleBar() {
       id: "file",
       label: "File",
       items: [
-        { label: "New drawing", shortcut: "Ctrl+N", icon: "new", action: () => void cad.newDrawing() },
+        { label: "New", shortcut: "Ctrl+N", icon: "new", action: () => void cad.newDrawing() },
         { label: "Open…", shortcut: "Ctrl+O", icon: "open", action: () => void cad.openDrawing() },
         { label: "Save", shortcut: "Ctrl+S", icon: "save", action: () => void cad.saveDrawing(false) },
-        { label: "Save as…", shortcut: "Ctrl+Shift+S", icon: "saveAs", action: () => void cad.saveDrawing(true) },
+        { label: "Save As…", shortcut: "Ctrl+Shift+S", icon: "saveAs", action: () => void cad.saveDrawing(true) },
         { separator: true },
         { label: "Export DXF", icon: "dxf", action: () => void cad.exportDrawing("dxf") },
         { label: "Export SVG", icon: "svg", action: () => void cad.exportDrawing("svg") },
         { separator: true },
-        { label: "Close window", action: () => void helpApi.closeWindow?.() },
+        { label: "Close", icon: "close", action: () => void helpApi.closeWindow?.() },
       ],
     },
     {
@@ -83,9 +83,9 @@ export function TitleBar() {
         { label: "Undo", shortcut: "Ctrl+Z", icon: "undo", action: cad.undo },
         { label: "Redo", shortcut: "Ctrl+Y", icon: "redo", action: cad.redo },
         { separator: true },
-        { label: "Select all", shortcut: "Ctrl+A", icon: "select", action: cad.selectAll },
-        { label: "Duplicate", shortcut: "Ctrl+D", icon: "copy", action: () => cad.duplicateSelection() },
-        { label: "Delete", shortcut: "Del", icon: "trash", action: cad.deleteSelection },
+        { label: "Select All", shortcut: "Ctrl+A", icon: "select", action: cad.selectAll },
+        { label: "Copy Selection", shortcut: "Ctrl+D", icon: "copy", action: () => cad.duplicateSelection() },
+        { label: "Erase", shortcut: "Del", icon: "trash", action: cad.deleteSelection },
       ],
     },
     {
@@ -98,6 +98,7 @@ export function TitleBar() {
         { label: "Circle", icon: "circle", action: () => cad.setTool("circle") },
         { label: "Arc", icon: "arc", action: () => cad.setTool("arc") },
         { label: "Text", icon: "text", action: () => cad.setTool("text") },
+        { label: "Linear Dimension", icon: "dimension", action: () => cad.setTool("dimension") },
         { separator: true },
         { label: "Erase", icon: "erase", action: () => cad.setTool("erase") },
       ],
@@ -106,26 +107,26 @@ export function TitleBar() {
       id: "view",
       label: "View",
       items: [
-        { label: "Zoom in", shortcut: "+", icon: "zoomIn", action: () => cad.zoomIn() },
-        { label: "Zoom out", shortcut: "-", icon: "zoomOut", action: () => cad.zoomOut() },
-        { label: "Zoom extents", icon: "fit", action: () => cad.zoomFit() },
+        { label: "Zoom In", shortcut: "+", icon: "zoomIn", action: () => cad.zoomIn() },
+        { label: "Zoom Out", shortcut: "-", icon: "zoomOut", action: () => cad.zoomOut() },
+        { label: "Zoom Extents", icon: "fit", action: () => cad.zoomFit() },
         { separator: true },
         { label: "Grid", shortcut: "F7", icon: "grid", checked: cad.doc().settings.gridEnabled, action: () => cad.toggleSetting("gridEnabled") },
         { label: "Snap", shortcut: "F9", icon: "snap", checked: cad.doc().settings.snapEnabled, action: () => cad.toggleSetting("snapEnabled") },
-        { label: "Object snap", shortcut: "F3", icon: "osnap", checked: cad.doc().settings.objectSnapEnabled, action: () => cad.toggleSetting("objectSnapEnabled") },
+        { label: "Object Snap", shortcut: "F3", icon: "osnap", checked: cad.doc().settings.objectSnapEnabled, action: () => cad.toggleSetting("objectSnapEnabled") },
         { label: "Ortho", shortcut: "F8", icon: "ortho", checked: cad.doc().settings.orthoEnabled, action: () => cad.toggleSetting("orthoEnabled") },
         { separator: true },
-        { label: "Layers panel", checked: cad.leftPanelOpen(), action: () => cad.setLeftPanelOpen(!cad.leftPanelOpen()) },
-        { label: "Properties panel", checked: cad.rightPanelOpen(), action: () => cad.setRightPanelOpen(!cad.rightPanelOpen()) },
+        { label: "Layer Properties Manager", checked: cad.leftPanelOpen(), action: () => cad.setLeftPanelOpen(!cad.leftPanelOpen()) },
+        { label: "Properties", checked: cad.rightPanelOpen(), action: () => cad.setRightPanelOpen(!cad.rightPanelOpen()) },
       ],
     },
     {
       id: "help",
       label: "Help",
       items: [
-        { label: "Command reference", shortcut: "F1", icon: "help", action: () => openHelpPage("commands") },
-        { label: "Keyboard shortcuts", icon: "command", action: () => openHelpPage("shortcuts") },
-        { label: "Load demo drawing", icon: "open", action: () => void cad.loadDemo() },
+        { label: "Command Reference", shortcut: "F1", icon: "help", action: () => openHelpPage("commands") },
+        { label: "Keyboard Shortcuts", icon: "command", action: () => openHelpPage("shortcuts") },
+        { label: "Load Demo Drawing", icon: "open", action: () => void cad.loadDemo() },
         { separator: true },
         { label: "About OpenCAD", icon: "info", action: () => openHelpPage("about") },
       ],
@@ -133,13 +134,38 @@ export function TitleBar() {
   ];
 
   return (
-    <header class="title-bar" ref={rootRef}>
-      <div class="brand">
-        <BrandMark size={29} class="brand-mark-svg" />
-        <div class="brand-text">
-          <strong>OpenCAD</strong>
+    <div class="title-stack" ref={rootRef}>
+      <header class="title-bar">
+        <div class="brand">
+          <BrandMark size={22} class="brand-mark-svg" />
+          <div class="brand-text">
+            <strong>OpenCAD</strong>
+          </div>
         </div>
-      </div>
+
+        <div class="quick-access" aria-label="Quick access toolbar">
+          <IconButton name="new" label="New (Ctrl+N)" size={16} onClick={() => void cad.newDrawing()} />
+          <IconButton name="open" label="Open (Ctrl+O)" size={16} onClick={() => void cad.openDrawing()} />
+          <IconButton name="save" label="Save (Ctrl+S)" size={16} onClick={() => void cad.saveDrawing(false)} />
+          <IconButton name="undo" label="Undo (Ctrl+Z)" size={16} onClick={cad.undo} />
+          <IconButton name="redo" label="Redo (Ctrl+Y)" size={16} onClick={cad.redo} />
+        </div>
+
+        <div class="document-title" title={cad.filePath() ?? cad.doc().name}>
+          <span class="document-name">{cad.doc().name}</span>
+          <span
+            class={`dirty-mark ${cad.dirty() ? "visible" : ""}`}
+            role="img"
+            aria-label={cad.dirty() ? "Unsaved changes" : "Saved"}
+          >
+            *
+          </span>
+        </div>
+
+        <div class="title-actions">
+          <IconButton name="help" label="Command Reference (F1)" size={16} onClick={() => openHelpPage("commands")} />
+        </div>
+      </header>
 
       <nav class="menu-bar" aria-label="Application menu">
         <For each={menus()}>
@@ -188,19 +214,6 @@ export function TitleBar() {
           )}
         </For>
       </nav>
-
-      <div class="title-actions">
-        <div class="document-title" title={cad.filePath() ?? cad.doc().name}>
-          <span class="document-name">{cad.doc().name}</span>
-          <span
-            class={`dirty-mark ${cad.dirty() ? "visible" : ""}`}
-            role="img"
-            aria-label={cad.dirty() ? "Unsaved changes" : "Saved"}
-          />
-        </div>
-        <IconButton name="save" label="Save (Ctrl+S)" onClick={() => void cad.saveDrawing(false)} />
-        <IconButton name="help" label="Command reference (F1)" onClick={() => openHelpPage("commands")} />
-      </div>
-    </header>
+    </div>
   );
 }
