@@ -1,3 +1,4 @@
+use crate::aci::nearest_aci;
 use crate::geometry::dimension_geometry;
 use crate::model::{CadDocument, Entity, Layer, Point, MAX_STRING_LEN};
 use std::collections::{HashMap, HashSet};
@@ -39,7 +40,7 @@ fn fmt_value(value: &str) -> String {
 }
 
 fn clean_text(value: &str) -> String {
-    fmt_value(value).replace(['{', '}'], "")
+    fmt_value(value)
 }
 
 fn clean_name(value: &str) -> String {
@@ -88,34 +89,7 @@ fn hex_to_rgb(hex: &str) -> Option<(u8, u8, u8)> {
 fn aci_from_hex(hex: &str) -> i32 {
     let (r, g, b) = hex_to_rgb(hex).unwrap_or((180, 195, 210));
     // R12 DXF uses the AutoCAD Color Index (ACI); true color (420) is R2000+.
-    let palette: [(i32, u8, u8, u8); 16] = [
-        (1, 255, 0, 0),
-        (2, 255, 255, 0),
-        (3, 0, 255, 0),
-        (4, 0, 255, 255),
-        (5, 0, 0, 255),
-        (6, 255, 0, 255),
-        (7, 255, 255, 255),
-        (8, 128, 128, 128),
-        (9, 192, 192, 192),
-        (30, 255, 127, 0),
-        (40, 255, 191, 0),
-        (50, 191, 255, 0),
-        (60, 0, 255, 127),
-        (70, 0, 191, 255),
-        (130, 127, 0, 255),
-        (140, 191, 0, 255),
-    ];
-    palette
-        .into_iter()
-        .min_by_key(|(_, pr, pg, pb)| {
-            let dr = *pr as i32 - r as i32;
-            let dg = *pg as i32 - g as i32;
-            let db = *pb as i32 - b as i32;
-            dr * dr + dg * dg + db * db
-        })
-        .map(|(index, _, _, _)| index)
-        .unwrap_or(7)
+    nearest_aci(r, g, b)
 }
 
 fn layer_name_map(layers: &[Layer]) -> HashMap<&str, String> {
@@ -126,10 +100,10 @@ fn layer_name_map(layers: &[Layer]) -> HashMap<&str, String> {
         if base.is_empty() {
             base = format!("Layer {index}");
         }
-        let mut candidate = base.to_ascii_uppercase();
+        let mut candidate = base.clone();
         let mut suffix = 2usize;
-        while !used.insert(candidate.clone()) {
-            candidate = format!("{base} ({suffix})").to_ascii_uppercase();
+        while !used.insert(candidate.to_lowercase()) {
+            candidate = format!("{base} ({suffix})");
             suffix += 1;
         }
         names.insert(layer.id.as_str(), candidate);
@@ -319,6 +293,17 @@ fn write_entity(writer: &mut DxfWriter, entity: &Entity, layer_name: &str, text_
     }
 }
 
+fn insunits_from_units(units: &str) -> i32 {
+    match units.trim().to_ascii_lowercase().as_str() {
+        "in" => 1,
+        "ft" => 2,
+        "mm" => 4,
+        "cm" => 5,
+        "m" => 6,
+        _ => 4,
+    }
+}
+
 /// Export a minimal, specification-compliant R12 (AC1009) DXF file.
 /// R12 does not use subclass markers, entity handles or an OBJECTS section,
 /// and stores colors as ACI rather than true color.
@@ -332,6 +317,8 @@ pub fn document_to_dxf(document: &CadDocument) -> String {
     writer.raw(2, "HEADER");
     writer.raw(9, "$ACADVER");
     writer.raw(1, "AC1009");
+    writer.raw(9, "$INSUNITS");
+    writer.pair(70, insunits_from_units(&document.units));
     writer.raw(0, "ENDSEC");
 
     // Tables
@@ -366,7 +353,7 @@ pub fn document_to_dxf(document: &CadDocument) -> String {
         writer.raw(0, "LAYER");
         writer.raw(2, &name);
         // Bit 4 = locked. Hidden layers use a negative ACI color.
-        writer.pair(70, i32::from(layer.locked));
+        writer.pair(70, if layer.locked { 4 } else { 0 });
         writer.pair(62, if layer.visible { aci } else { -aci });
         writer.raw(6, "CONTINUOUS");
     }

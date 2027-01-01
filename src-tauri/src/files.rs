@@ -38,6 +38,12 @@ impl AppState {
         }
     }
 
+    pub fn clear_export_paths(&self) {
+        if let Ok(mut paths) = self.export_paths.lock() {
+            paths.clear();
+        }
+    }
+
     fn export_path(&self, format: &str) -> Option<PathBuf> {
         self.export_paths
             .lock()
@@ -145,17 +151,15 @@ fn atomic_write(target: &Path, content: &[u8]) -> Result<(), String> {
     }
     drop(file);
 
-    let had_previous = target.exists();
-    if had_previous {
-        if let Err(error) = fs::rename(target, &backup) {
+    if target.exists() {
+        // Copy the previous version instead of moving it away: if anything
+        // fails before the final rename, the original file is still in place.
+        if let Err(error) = fs::copy(target, &backup) {
             let _ = fs::remove_file(&temp);
             return Err(format!("Could not back up previous file: {error}"));
         }
     }
     if let Err(error) = fs::rename(&temp, target) {
-        if had_previous {
-            let _ = fs::rename(&backup, target);
-        }
         let _ = fs::remove_file(&temp);
         return Err(format!("Could not replace file: {error}"));
     }
@@ -186,6 +190,26 @@ fn write_recovery(app: &AppHandle, document: &CadDocument) -> Result<(), String>
 
 pub fn clear_save_path(state: &AppState) {
     state.clear_save_path();
+}
+
+pub fn clear_export_paths(state: &AppState) {
+    state.clear_export_paths();
+}
+
+/// Update the remembered target paths after a successful open. DXF files are
+/// import-only: saving must prompt for an OpenCAD JSON path and exports must
+/// prompt again in the new drawing context.
+fn remember_open_target(state: &AppState, target: &Path) {
+    state.clear_export_paths();
+    let is_dxf = target
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("dxf"));
+    if is_dxf {
+        state.clear_save_path();
+    } else {
+        state.set_save_path(target.to_path_buf());
+    }
 }
 
 pub fn has_recovery(app: &AppHandle) -> Result<bool, String> {
@@ -334,13 +358,7 @@ pub async fn open_document(
     };
     let bytes = read_limited(&target)?;
     let result = parse_saved_document(bytes, &target)?;
-    let is_dxf = target
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("dxf"));
-    if !is_dxf {
-        state.set_save_path(target.clone());
-    }
+    remember_open_target(state, &target);
     Ok(Some(result))
 }
 
@@ -423,6 +441,25 @@ mod tests {
         let good = parse_saved_document(bytes, &path).unwrap();
         assert_eq!(good.document.layers.len(), 1);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opening_dxf_clears_previous_save_path_and_export_cache() {
+        let state = AppState::default();
+        state.set_save_path(PathBuf::from("/tmp/previous.ocad.json"));
+        state.set_export_path("dxf", PathBuf::from("/tmp/previous.dxf"));
+        remember_open_target(&state, Path::new("/tmp/imported.dxf"));
+        assert_eq!(state.current_save_path(), None);
+        assert_eq!(state.export_path("dxf"), None);
+
+        state.set_save_path(PathBuf::from("/tmp/imported.ocad.json"));
+        state.set_export_path("svg", PathBuf::from("/tmp/out.svg"));
+        remember_open_target(&state, Path::new("/tmp/next.ocad.json"));
+        assert_eq!(
+            state.current_save_path(),
+            Some(PathBuf::from("/tmp/next.ocad.json"))
+        );
+        assert_eq!(state.export_path("svg"), None);
     }
 
     #[test]

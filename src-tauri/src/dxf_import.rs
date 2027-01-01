@@ -1,3 +1,4 @@
+use crate::aci::aci_to_hex;
 use crate::model::{
     default_settings, sanitize_name, sanitize_text, CadDocument, DocumentSettings, Entity,
     ImportReport, Layer, Point, DEFAULT_COLOR, FORMAT, FORMAT_VERSION, MAX_DXF_PAIRS, MAX_ENTITIES,
@@ -172,29 +173,6 @@ fn section_ranges(pairs: &[Pair]) -> HashMap<String, (usize, usize)> {
     sections
 }
 
-fn aci_to_hex(aci: i32) -> String {
-    match aci.abs() {
-        1 => "#ff0000",
-        2 => "#ffff00",
-        3 => "#00ff00",
-        4 => "#00ffff",
-        5 => "#0000ff",
-        6 => "#ff00ff",
-        7 => "#d7dce2",
-        8 => "#808080",
-        9 => "#c0c0c0",
-        30 => "#ff7f00",
-        40 => "#ffbf00",
-        50 => "#bfff00",
-        60 => "#00ff7f",
-        70 => "#00bfff",
-        130 => "#7f00ff",
-        140 => "#bf00ff",
-        _ => "#d7dce2",
-    }
-    .to_string()
-}
-
 fn truecolor_to_hex(value: i32) -> String {
     let r = ((value >> 16) & 0xff) as u8;
     let g = ((value >> 8) & 0xff) as u8;
@@ -282,7 +260,14 @@ fn parse_layer_table(pairs: &[Pair]) -> Vec<Layer> {
             let flags = find_i32(block, 70).unwrap_or(0);
             let color = find_i32(block, 420)
                 .map(truecolor_to_hex)
-                .unwrap_or_else(|| aci_to_hex(aci));
+                .unwrap_or_else(|| {
+                    let index = aci.abs();
+                    if index == 0 || index == 256 {
+                        DEFAULT_COLOR.to_string()
+                    } else {
+                        aci_to_hex(index)
+                    }
+                });
             // Bit 1 = frozen; negative ACI = layer off. Both hide the layer.
             let visible = aci >= 0 && (flags & 1) == 0;
             let unique_name = unique_layer_name(&name, &mut used_names);
@@ -391,9 +376,18 @@ struct EntityStyle {
 impl EntityStyle {
     fn from_block(block: &[Pair]) -> Self {
         let off = find_i32(block, 62).is_some_and(|value| value < 0);
-        let color = find_i32(block, 420)
-            .map(truecolor_to_hex)
-            .or_else(|| find_i32(block, 62).map(|aci| aci_to_hex(aci.abs())));
+        // ACI 256 (ByLayer) and 0 (ByBlock) must remain unset on the entity
+        // so the layer color continues to drive rendering and round-trips.
+        let color = find_i32(block, 420).map(truecolor_to_hex).or_else(|| {
+            find_i32(block, 62).and_then(|aci| {
+                let index = aci.abs();
+                if index == 0 || index == 256 {
+                    None
+                } else {
+                    Some(aci_to_hex(index))
+                }
+            })
+        });
         let line_weight = find_i32(block, 370)
             .filter(|value| *value >= 0)
             .map(|value| value as f64 / 100.0);
@@ -646,20 +640,27 @@ fn transform_entity_affine(
             radius,
             start_angle,
             sweep_angle,
-        } => Entity::Arc {
-            id,
-            layer_id,
-            color,
-            line_weight,
-            center: map(center),
-            radius: (radius * scale).max(1e-6),
-            start_angle: start_angle + rotation,
-            sweep_angle: if sx * sy < 0.0 {
-                -sweep_angle
-            } else {
-                sweep_angle
-            },
-        },
+        } => {
+            // Transform the arc's start direction through the full affine
+            // matrix. A reflection (negative scale) mirrors both the start
+            // angle and reverses the sweep; simply adding the rotation and
+            // negating the sweep leaves mirrored arcs pointing the wrong way.
+            let direction_angle = (sy * start_angle.sin()).atan2(sx * start_angle.cos()) + rotation;
+            Entity::Arc {
+                id,
+                layer_id,
+                color,
+                line_weight,
+                center: map(center),
+                radius: (radius * scale).max(1e-6),
+                start_angle: direction_angle,
+                sweep_angle: if sx * sy < 0.0 {
+                    -sweep_angle
+                } else {
+                    sweep_angle
+                },
+            }
+        }
         Entity::Text {
             id,
             layer_id,
@@ -748,7 +749,6 @@ fn parse_polyline_vertices(
     ctx: &mut Context<'_>,
     entities: &mut Vec<Entity>,
 ) {
-    let layer_id = ctx.layer_id(style);
     let mut points: Vec<(Point, f64)> = Vec::new();
     let mut pending_x: Option<f64> = None;
     let mut pending_y: Option<f64> = None;
@@ -791,6 +791,22 @@ fn parse_polyline_vertices(
     );
     let closed = (find_i32(block, 70).unwrap_or(0) & 1) != 0;
     if points.len() < 2 {
+        return;
+    }
+    let has_bulges = points.iter().any(|(_, bulge)| bulge.abs() > 1e-7);
+    let layer_id = ctx.layer_id(style);
+    if !has_bulges {
+        push_entity(
+            entities,
+            Entity::Polyline {
+                id: ctx.next_id(),
+                layer_id,
+                color: style.color.clone(),
+                line_weight: style.line_weight,
+                points: points.into_iter().map(|(point, _)| point).collect(),
+                closed,
+            },
+        );
         return;
     }
     ctx.report
@@ -1346,10 +1362,7 @@ fn flush_polyline(
         ctx.report.skip("POLYLINE");
         return;
     }
-    if poly.points.iter().any(|(_, bulge)| bulge.abs() > 1e-7) {
-        ctx.report
-            .warn("Polyline bulge segments were converted to line and arc geometry.".to_string());
-    }
+    let has_bulges = poly.points.iter().any(|(_, bulge)| bulge.abs() > 1e-7);
     let layer_id = ctx.layer_id(&poly.style);
     let axes = if is_default_extrusion(poly.style.extrusion) {
         None
@@ -1361,6 +1374,22 @@ fn flush_polyline(
         .into_iter()
         .map(|(p, b)| (axes.map_or(p, |a| ocs_point(p, a)), b))
         .collect();
+    if !has_bulges {
+        push_entity(
+            entities,
+            Entity::Polyline {
+                id: ctx.next_id(),
+                layer_id,
+                color: poly.style.color.clone(),
+                line_weight: poly.style.line_weight,
+                points: points.into_iter().map(|(point, _)| point).collect(),
+                closed: poly.closed,
+            },
+        );
+        return;
+    }
+    ctx.report
+        .warn("Polyline bulge segments were converted to line and arc geometry.".to_string());
     let segment_count = points.len() - 1 + usize::from(poly.closed);
     for index in 0..segment_count {
         let (a, bulge) = points[index];
@@ -1587,5 +1616,377 @@ mod tests {
             .entities
             .iter()
             .all(|e| matches!(e, Entity::Polyline { points, .. } if points.len() > 2)));
+    }
+
+    #[test]
+    fn lwpolyline_without_bulges_roundtrips_as_one_polyline_without_warning() {
+        let mut doc = crate::dxf::tests::sample_document_for_test();
+        doc.entities = vec![Entity::Polyline {
+            id: "poly_round".to_string(),
+            layer_id: doc.layers[0].id.clone(),
+            color: None,
+            line_weight: None,
+            points: vec![
+                Point { x: 0.0, y: 0.0 },
+                Point { x: 12.0, y: 0.0 },
+                Point { x: 12.0, y: 8.0 },
+            ],
+            closed: true,
+        }];
+        let dxf = document_to_dxf(&doc);
+        let result = import_dxf(&dxf, "Polyline", None);
+        assert!(result.report.warnings.is_empty());
+        assert_eq!(result.document.entities.len(), 1);
+        match &result.document.entities[0] {
+            Entity::Polyline { points, closed, .. } => {
+                assert_eq!(points.len(), 3);
+                assert!(*closed);
+            }
+            other => panic!("expected polyline, got {other:?}"),
+        }
+
+        let lwpoly = "0\nSECTION\n2\nENTITIES\n0\nLWPOLYLINE\n8\n0\n90\n2\n70\n0\n10\n0\n20\n0\n10\n100\n20\n0\n0\nENDSEC\n0\nEOF\n";
+        let result = import_dxf(lwpoly, "LwPolyline", None);
+        assert!(result.report.warnings.is_empty());
+        assert!(matches!(
+            result.document.entities.as_slice(),
+            [Entity::Polyline { .. }]
+        ));
+    }
+
+    #[test]
+    fn by_layer_aci_256_is_preserved_as_no_override() {
+        let dxf = "0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n0\n62\n256\n10\n0\n20\n0\n11\n10\n21\n0\n0\nLINE\n8\n0\n62\n10\n10\n0\n20\n0\n11\n10\n21\n0\n0\nENDSEC\n0\nEOF\n";
+        let result = import_dxf(dxf, "Colors", None);
+        assert_eq!(result.document.entities.len(), 2);
+        match &result.document.entities[0] {
+            Entity::Line { color, .. } => assert!(color.is_none()),
+            other => panic!("expected line, got {other:?}"),
+        }
+        match &result.document.entities[1] {
+            Entity::Line { color, .. } => assert_eq!(color.as_deref(), Some("#ff0000")),
+            other => panic!("expected line, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn full_aci_palette_and_text_braces_and_layer_case_roundtrip() {
+        let mut doc = crate::dxf::tests::sample_document_for_test();
+        doc.layers.push(Layer {
+            id: "layer_case".to_string(),
+            name: "Walls-Case".to_string(),
+            color: "#a50000".to_string(),
+            visible: true,
+            locked: true,
+            description: None,
+        });
+        doc.entities = vec![
+            Entity::Line {
+                id: "line_color".to_string(),
+                layer_id: "layer_case".to_string(),
+                color: Some("#008000".to_string()),
+                line_weight: None,
+                start: Point { x: 0.0, y: 0.0 },
+                end: Point { x: 10.0, y: 0.0 },
+            },
+            Entity::Text {
+                id: "text_braces".to_string(),
+                layer_id: "layer_case".to_string(),
+                color: None,
+                line_weight: None,
+                position: Point { x: 0.0, y: 5.0 },
+                content: "Keep {braces} text".to_string(),
+                height: 10.0,
+                rotation: 0.0,
+            },
+        ];
+        let dxf = document_to_dxf(&doc);
+        assert!(dxf.contains("2\nWalls-Case"));
+        assert!(!dxf.contains("WALLS-CASE"));
+        assert!(dxf.contains("Keep {braces} text"));
+        let result = import_dxf(&dxf, "Roundtrip", None);
+        assert!(result
+            .document
+            .layers
+            .iter()
+            .any(|l| l.name == "Walls-Case"));
+        let imported_layer = result
+            .document
+            .layers
+            .iter()
+            .find(|l| l.name == "Walls-Case")
+            .unwrap();
+        assert!(imported_layer.locked);
+        assert!(result.document.entities.iter().any(|entity| matches!(
+            entity,
+            Entity::Text { content, .. } if content == "Keep {braces} text"
+        )));
+    }
+
+    #[test]
+    fn mirrored_block_arc_flips_start_angle_and_sweep() {
+        let dxf = "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nMIRRORED\n10\n0\n20\n0\n30\n0\n0\nARC\n8\n0\n10\n10\n20\n0\n40\n5\n50\n0\n51\n90\n0\nENDBLK\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nINSERT\n2\nMIRRORED\n10\n0\n20\n0\n41\n-1.0\n42\n1.0\n50\n0\n0\nENDSEC\n0\nEOF\n";
+        let result = import_dxf(dxf, "Mirror", None);
+        let arc = result
+            .document
+            .entities
+            .iter()
+            .find_map(|entity| match entity {
+                Entity::Arc {
+                    center,
+                    start_angle,
+                    sweep_angle,
+                    ..
+                } => Some((*center, *start_angle, *sweep_angle)),
+                _ => None,
+            })
+            .expect("arc");
+        // Mirror across local X: center (10,0) -> (-10,0), start 0deg -> 180deg,
+        // CCW quarter sweep becomes a clockwise quarter sweep.
+        assert!((arc.0.x + 10.0).abs() < 1e-6);
+        assert!((arc.0.y).abs() < 1e-6);
+        assert!((arc.1 - std::f64::consts::PI).abs() < 1e-6);
+        assert!((arc.2 + std::f64::consts::FRAC_PI_2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn units_roundtrip_through_insunits() {
+        for (unit, code) in [("in", 1), ("ft", 2), ("mm", 4), ("cm", 5), ("m", 6)] {
+            let mut doc = crate::dxf::tests::sample_document_for_test();
+            doc.units = unit.to_string();
+            doc.settings.units = unit.to_string();
+            let dxf = document_to_dxf(&doc);
+            assert!(dxf.contains(&format!("9\n$INSUNITS\n70\n{code}\n")));
+            let result = import_dxf(&dxf, "Units", None);
+            assert_eq!(result.document.units, unit);
+            assert_eq!(result.document.settings.units, unit);
+        }
+    }
+
+    #[test]
+    fn locked_layer_exports_flag_four_not_frozen() {
+        let mut doc = crate::dxf::tests::sample_document_for_test();
+        doc.layers[0].locked = true;
+        let dxf = document_to_dxf(&doc);
+        let pairs: Vec<&str> = dxf.lines().collect();
+        let layer_index = pairs
+            .windows(2)
+            .position(|w| w[0] == "0" && w[1] == "LAYER")
+            .expect("layer record");
+        let tail = &pairs[layer_index..layer_index + 20];
+        let pos = tail.windows(2).position(|w| w[0] == "70").expect("flag");
+        assert_eq!(tail[pos + 1], "4");
+    }
+
+    #[test]
+    fn whole_document_roundtrip_preserves_supported_content() {
+        use crate::model::DocumentSettings;
+        use std::collections::HashMap;
+
+        let layer0 = "layer_0".to_string();
+        let layer_case = "layer_case".to_string();
+        let layer_off = "layer_off".to_string();
+        let doc = CadDocument {
+            id: "doc_roundtrip".to_string(),
+            name: "Roundtrip".to_string(),
+            format: crate::model::FORMAT.to_string(),
+            version: crate::model::FORMAT_VERSION,
+            units: "cm".to_string(),
+            created_at: "2026-01-01T00:00:00.000Z".to_string(),
+            modified_at: "2026-01-01T00:00:00.000Z".to_string(),
+            layers: vec![
+                Layer {
+                    id: layer0.clone(),
+                    name: "0".to_string(),
+                    color: "#ffffff".to_string(),
+                    visible: true,
+                    locked: false,
+                    description: None,
+                },
+                Layer {
+                    id: layer_case.clone(),
+                    name: "Walls-Case".to_string(),
+                    color: "#a50000".to_string(),
+                    visible: true,
+                    locked: true,
+                    description: None,
+                },
+                Layer {
+                    id: layer_off.clone(),
+                    name: "Mechanical".to_string(),
+                    color: "#00ff00".to_string(),
+                    visible: false,
+                    locked: false,
+                    description: None,
+                },
+            ],
+            entities: vec![
+                Entity::Line {
+                    id: "line_1".to_string(),
+                    layer_id: layer_case.clone(),
+                    color: Some("#ff0000".to_string()),
+                    line_weight: None,
+                    start: Point { x: -5.0, y: 2.5 },
+                    end: Point { x: 42.0, y: 17.25 },
+                },
+                Entity::Polyline {
+                    id: "poly_1".to_string(),
+                    layer_id: layer0.clone(),
+                    color: None,
+                    line_weight: None,
+                    points: vec![
+                        Point { x: 0.0, y: 0.0 },
+                        Point { x: 10.0, y: 0.0 },
+                        Point { x: 10.0, y: 8.0 },
+                    ],
+                    closed: false,
+                },
+                Entity::Circle {
+                    id: "circle_1".to_string(),
+                    layer_id: layer_off.clone(),
+                    color: Some("#0000ff".to_string()),
+                    line_weight: None,
+                    center: Point { x: 12.0, y: -4.0 },
+                    radius: 7.5,
+                },
+                Entity::Arc {
+                    id: "arc_1".to_string(),
+                    layer_id: layer_case.clone(),
+                    color: None,
+                    line_weight: None,
+                    center: Point { x: 20.0, y: 30.0 },
+                    radius: 9.0,
+                    start_angle: 0.5,
+                    sweep_angle: 1.25,
+                },
+                Entity::Text {
+                    id: "text_1".to_string(),
+                    layer_id: layer_case.clone(),
+                    color: None,
+                    line_weight: None,
+                    position: Point { x: 3.0, y: 4.0 },
+                    content: "Keep {braces} and Case".to_string(),
+                    height: 12.5,
+                    rotation: 0.5,
+                },
+            ],
+            settings: DocumentSettings {
+                units: "cm".to_string(),
+                text_height: 12.5,
+                ..default_settings()
+            },
+            metadata: HashMap::new(),
+        };
+
+        let dxf = document_to_dxf(&doc);
+        let result = import_dxf(&dxf, "Roundtrip", None);
+        assert!(
+            result.report.warnings.is_empty(),
+            "{:?}",
+            result.report.warnings
+        );
+        let imported = result.document;
+
+        assert_eq!(imported.units, "cm");
+        assert_eq!(imported.settings.units, "cm");
+        assert_eq!(imported.layers.len(), 3);
+        let walls = imported
+            .layers
+            .iter()
+            .find(|layer| layer.name == "Walls-Case")
+            .expect("case-preserved layer");
+        assert!(walls.locked);
+        assert!(walls.visible);
+        assert_eq!(walls.color.to_lowercase(), "#a50000");
+        let mechanical = imported
+            .layers
+            .iter()
+            .find(|layer| layer.name == "Mechanical")
+            .expect("hidden layer");
+        assert!(!mechanical.visible);
+        assert_eq!(mechanical.color.to_lowercase(), "#00ff00");
+
+        assert_eq!(imported.entities.len(), 5);
+        let line = imported
+            .entities
+            .iter()
+            .find_map(|entity| match entity {
+                Entity::Line {
+                    start, end, color, ..
+                } => Some((*start, *end, color.clone())),
+                _ => None,
+            })
+            .expect("line");
+        assert_eq!(line.2.as_deref(), Some("#ff0000"));
+        assert!((line.0.x + 5.0).abs() < 1e-6 && (line.1.y - 17.25).abs() < 1e-6);
+
+        let poly = imported
+            .entities
+            .iter()
+            .find_map(|entity| match entity {
+                Entity::Polyline {
+                    points,
+                    closed,
+                    color,
+                    ..
+                } => Some((points.clone(), *closed, color.clone())),
+                _ => None,
+            })
+            .expect("polyline");
+        assert!(!poly.1);
+        assert!(poly.2.is_none(), "by-layer color must round-trip as None");
+        assert_eq!(poly.0.len(), 3);
+        assert!((poly.0[2].x - 10.0).abs() < 1e-6 && (poly.0[2].y - 8.0).abs() < 1e-6);
+
+        let circle = imported
+            .entities
+            .iter()
+            .find_map(|entity| match entity {
+                Entity::Circle {
+                    center,
+                    radius,
+                    color,
+                    ..
+                } => Some((*center, *radius, color.clone())),
+                _ => None,
+            })
+            .expect("circle");
+        assert_eq!(circle.2.as_deref(), Some("#0000ff"));
+        assert!((circle.0.x - 12.0).abs() < 1e-6 && (circle.1 - 7.5).abs() < 1e-6);
+
+        let arc = imported
+            .entities
+            .iter()
+            .find_map(|entity| match entity {
+                Entity::Arc {
+                    center,
+                    radius,
+                    start_angle,
+                    sweep_angle,
+                    ..
+                } => Some((*center, *radius, *start_angle, *sweep_angle)),
+                _ => None,
+            })
+            .expect("arc");
+        assert!((arc.0.x - 20.0).abs() < 1e-6 && (arc.1 - 9.0).abs() < 1e-6);
+        assert!((arc.2 - 0.5).abs() < 1e-6);
+        assert!((arc.3 - 1.25).abs() < 1e-6);
+
+        let text = imported
+            .entities
+            .iter()
+            .find_map(|entity| match entity {
+                Entity::Text {
+                    content,
+                    height,
+                    rotation,
+                    ..
+                } => Some((content.clone(), *height, *rotation)),
+                _ => None,
+            })
+            .expect("text");
+        assert_eq!(text.0, "Keep {braces} and Case");
+        assert!((text.1 - 12.5).abs() < 1e-6);
+        assert!((text.2 - 0.5).abs() < 1e-6);
     }
 }

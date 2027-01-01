@@ -1,3 +1,4 @@
+pub mod aci;
 pub mod dxf;
 pub mod dxf_import;
 pub mod files;
@@ -48,13 +49,20 @@ async fn export_document(
 }
 
 #[tauri::command]
-fn autosave_document(app: tauri::AppHandle, document: CadDocument) -> Result<(), String> {
-    files::autosave_document(&app, document)
+async fn autosave_document(app: tauri::AppHandle, document: CadDocument) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || files::autosave_document(&app, document))
+        .await
+        .map_err(|error| format!("Autosave task failed: {error}"))?
 }
 
 #[tauri::command]
 fn clear_save_path(state: State<'_, AppState>) {
     files::clear_save_path(&state);
+}
+
+#[tauri::command]
+fn clear_export_paths(state: State<'_, AppState>) {
+    files::clear_export_paths(&state);
 }
 
 #[tauri::command]
@@ -84,6 +92,7 @@ pub fn run() {
             export_document,
             autosave_document,
             clear_save_path,
+            clear_export_paths,
             has_recovery,
             load_recovery,
             discard_recovery
