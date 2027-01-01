@@ -634,7 +634,13 @@ function setActiveLayer(id: string): void {
   else if (layer) pushMessage(`Current layer: ${layer.name}`, "info");
 }
 
-function addLayer(name?: string): Layer {
+const MAX_LAYERS = 1000;
+
+function addLayer(name?: string): Layer | undefined {
+  if (doc().layers.length >= MAX_LAYERS) {
+    pushMessage(`Layer limit is ${MAX_LAYERS}; cannot create more layers.`, "warning");
+    return undefined;
+  }
   const base = name?.trim() || `Layer ${doc().layers.length}`;
   const unique = uniqueLayerName(doc(), base);
   const count = doc().layers.length;
