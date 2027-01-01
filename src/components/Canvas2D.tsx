@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createSignal, onCleanup, onMount } from "solid-js";
 import { cad } from "../stores/cadStore";
 import {
   arcFromThreePoints,
@@ -10,6 +10,7 @@ import {
   entityBounds,
   hitTestEntity,
 } from "../lib/geometry";
+import { nearestEntity } from "../lib/snap";
 import { screenToWorld, worldToScreen, type Size } from "../lib/viewport";
 import type {
   Bounds,
@@ -62,6 +63,18 @@ type DragState =
 
 const TAU = Math.PI * 2;
 const DEFAULT_TEXT_HEIGHT = 10;
+
+// AutoCAD dark-theme model space palette.
+const VIEWPORT_BG = "#212830";
+const SELECTION_COLOR = "#4fa8ff";
+const HOVER_COLOR = "#a9d4ff";
+const GRIP_FILL = "#1f7ae0";
+const GRIP_STROKE = "#d7eaff";
+const DRAFT_COLOR = "#8fc7ff";
+const SNAP_COLOR = "#63d47f";
+const CROSSHAIR_COLOR = "rgba(236, 242, 248, 0.58)";
+const DIMENSION_TEXT_FONT = '"Segoe UI", Arial, sans-serif';
+const TEXT_FONT = '"Segoe UI", Arial, sans-serif';
 
 // Geometry helpers accept an optional world-space text height in v1.1.1;
 // calling through these wrappers stays compatible with either signature.
@@ -165,10 +178,10 @@ function drawEntityShape(
   ctx.save();
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
-  const color = selected ? "#7db8ff" : hovered ? "#b7d2ef" : layerColor;
+  const color = selected ? SELECTION_COLOR : hovered ? HOVER_COLOR : layerColor;
   ctx.strokeStyle = color;
   ctx.fillStyle = color;
-  ctx.lineWidth = selected ? 2.1 : hovered ? 1.8 : 1.45;
+  ctx.lineWidth = selected ? 2.1 : hovered ? 1.8 : 1.25;
 
   if (entity.type === "circle") {
     const c = project(entity.center);
@@ -222,12 +235,12 @@ function drawEntityShape(
     // One world-space text height drives the dimension text and its label box.
     const fontSize = Math.max(7, textHeight * viewport.scale);
     const label = dim.label;
-    ctx.font = `650 ${fontSize}px "Cascadia Mono", "JetBrains Mono", Consolas, monospace`;
+    ctx.font = `500 ${fontSize}px ${DIMENSION_TEXT_FONT}`;
     const metrics = ctx.measureText(label);
     const boxWidth = metrics.width + fontSize * 0.6;
     const boxHeight = fontSize * 1.45;
-    ctx.fillStyle = "rgba(24, 26, 29, 0.94)";
-    ctx.strokeStyle = selected ? "rgba(125,184,255,.55)" : "rgba(120,132,148,.35)";
+    ctx.fillStyle = "rgba(33, 40, 48, 0.94)";
+    ctx.strokeStyle = selected ? "rgba(79, 168, 255, 0.55)" : "rgba(150, 162, 176, 0.35)";
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.rect(mid.x - boxWidth / 2, mid.y - boxHeight / 2, boxWidth, boxHeight);
@@ -240,7 +253,7 @@ function drawEntityShape(
   } else if (entity.type === "text") {
     const p = project(entity.position);
     const fontSize = Math.max(7, entity.height * viewport.scale);
-    ctx.font = `500 ${fontSize}px "Segoe UI", "Inter", system-ui, sans-serif`;
+    ctx.font = `400 ${fontSize}px ${TEXT_FONT}`;
     ctx.textAlign = "left";
     ctx.textBaseline = "alphabetic";
     ctx.translate(p.x, p.y);
@@ -393,13 +406,13 @@ function drawHandles(
 ): void {
   const points = entityHandles(entity);
   ctx.save();
-  ctx.lineWidth = 1.2;
-  ctx.strokeStyle = "#8fc1ff";
-  ctx.fillStyle = "#202327";
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = GRIP_STROKE;
+  ctx.fillStyle = GRIP_FILL;
   for (const { point: world } of points) {
     const p = worldToScreen({ x: world.x + offset.x, y: world.y + offset.y }, viewport, size);
     ctx.beginPath();
-    ctx.rect(p.x - 3.5, p.y - 3.5, 7, 7);
+    ctx.rect(Math.round(p.x) - 4, Math.round(p.y) - 4, 8, 8);
     ctx.fill();
     ctx.stroke();
   }
@@ -431,38 +444,134 @@ function drawGrid(
 
   ctx.save();
   ctx.lineWidth = 1;
-  ctx.strokeStyle = "rgba(154, 164, 176, 0.14)";
-  ctx.beginPath();
-  for (let i = startX; i <= endX; i++) {
-    const x = i * step;
-    const s = worldToScreen({ x, y: 0 }, viewport, size);
-    ctx.moveTo(Math.round(s.x) + 0.5, 0);
-    ctx.lineTo(Math.round(s.x) + 0.5, size.height);
-  }
-  for (let i = startY; i <= endY; i++) {
-    const y = i * step;
-    const s = worldToScreen({ x: 0, y }, viewport, size);
-    ctx.moveTo(0, Math.round(s.y) + 0.5);
-    ctx.lineTo(size.width, Math.round(s.y) + 0.5);
-  }
-  ctx.stroke();
+
+  const trace = (major: boolean) => {
+    ctx.beginPath();
+    for (let i = startX; i <= endX; i++) {
+      if ((i % 5 === 0) !== major) continue;
+      const s = worldToScreen({ x: i * step, y: 0 }, viewport, size);
+      ctx.moveTo(Math.round(s.x) + 0.5, 0);
+      ctx.lineTo(Math.round(s.x) + 0.5, size.height);
+    }
+    for (let i = startY; i <= endY; i++) {
+      if ((i % 5 === 0) !== major) continue;
+      const s = worldToScreen({ x: 0, y: i * step }, viewport, size);
+      ctx.moveTo(0, Math.round(s.y) + 0.5);
+      ctx.lineTo(size.width, Math.round(s.y) + 0.5);
+    }
+    ctx.stroke();
+  };
+
+  ctx.strokeStyle = "rgba(150, 166, 182, 0.13)";
+  trace(false);
+  ctx.strokeStyle = "rgba(165, 182, 198, 0.24)";
+  trace(true);
 
   const origin = worldToScreen({ x: 0, y: 0 }, viewport, size);
+  ctx.strokeStyle = "rgba(190, 204, 218, 0.32)";
   if (origin.x >= 0 && origin.x <= size.width) {
-    ctx.strokeStyle = "rgba(174, 184, 196, 0.28)";
     ctx.beginPath();
     ctx.moveTo(Math.round(origin.x) + 0.5, 0);
     ctx.lineTo(Math.round(origin.x) + 0.5, size.height);
     ctx.stroke();
   }
   if (origin.y >= 0 && origin.y <= size.height) {
-    ctx.strokeStyle = "rgba(174, 184, 196, 0.28)";
     ctx.beginPath();
     ctx.moveTo(0, Math.round(origin.y) + 0.5);
     ctx.lineTo(size.width, Math.round(origin.y) + 0.5);
     ctx.stroke();
   }
   ctx.restore();
+}
+
+function drawUcsIcon(ctx: CanvasRenderingContext2D, size: Size): void {
+  const x = 26;
+  const y = size.height - 28;
+  const length = 34;
+  ctx.save();
+  ctx.strokeStyle = "rgba(222, 231, 240, 0.82)";
+  ctx.fillStyle = "rgba(222, 231, 240, 0.82)";
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.rect(x - 3.5, y - 3.5, 7, 7);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x + length, y);
+  ctx.moveTo(x, y);
+  ctx.lineTo(x, y - length);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(x + length, y);
+  ctx.lineTo(x + length - 6, y - 3.5);
+  ctx.lineTo(x + length - 6, y + 3.5);
+  ctx.closePath();
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(x, y - length);
+  ctx.lineTo(x - 3.5, y - length + 6);
+  ctx.lineTo(x + 3.5, y - length + 6);
+  ctx.closePath();
+  ctx.fill();
+  ctx.font = `600 10px ${TEXT_FONT}`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText("X", x + length + 9, y);
+  ctx.fillText("Y", x, y - length - 9);
+  ctx.restore();
+}
+function visibleWorldBounds(viewport: Viewport, size: Size, padScreen = 48): Bounds {
+  const topLeft = screenToWorld({ x: 0, y: 0 }, viewport, size);
+  const bottomRight = screenToWorld({ x: size.width, y: size.height }, viewport, size);
+  const pad = padScreen / Math.max(viewport.scale, 0.0001);
+  return {
+    minX: Math.min(topLeft.x, bottomRight.x) - pad,
+    maxX: Math.max(topLeft.x, bottomRight.x) + pad,
+    minY: Math.min(topLeft.y, bottomRight.y) - pad,
+    maxY: Math.max(topLeft.y, bottomRight.y) + pad,
+  };
+}
+
+/**
+ * Renders the non-interactive model scene to a cached backing canvas.
+ * Selection, hover, drag previews, drafts and HUD elements are painted by
+ * the caller on top so pointer movement does not re-tessellate the model.
+ */
+function drawBaseScene(
+  ctx: CanvasRenderingContext2D,
+  document: CadDocument,
+  viewport: Viewport,
+  size: Size,
+  textHeight: number,
+  excluded: ReadonlySet<string>,
+): void {
+  ctx.fillStyle = VIEWPORT_BG;
+  ctx.fillRect(0, 0, size.width, size.height);
+
+  if (document.settings.gridEnabled) {
+    drawGrid(ctx, viewport, size, document.settings.gridSpacing);
+  }
+
+  const layerMap = layerMapOf(document);
+  const viewBounds = visibleWorldBounds(viewport, size);
+
+  for (const entity of document.entities) {
+    if (excluded.has(entity.id)) continue;
+    const layer = layerMap.get(entity.layerId);
+    if (!layer?.visible) continue;
+    const bounds = entityBoundsWithHeight(entity, textHeight);
+    if (bounds && !boundsIntersect(bounds, viewBounds)) continue;
+    drawEntityShape(
+      ctx,
+      entity,
+      viewport,
+      size,
+      entity.color || layer.color,
+      false,
+      false,
+      textHeight,
+    );
+  }
 }
 
 function drawDraft(
@@ -479,10 +588,10 @@ function drawDraft(
   ctx.save();
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
-  ctx.strokeStyle = "#6aa9e9";
-  ctx.fillStyle = "#6aa9e9";
-  ctx.lineWidth = 1.7;
-  ctx.setLineDash([8, 6]);
+  ctx.strokeStyle = DRAFT_COLOR;
+  ctx.fillStyle = DRAFT_COLOR;
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([7, 5]);
 
   if (draftState.tool === "line" && draftState.points[0]) {
     const a = project(draftState.points[0]);
@@ -587,7 +696,7 @@ function drawDraft(
         },
         viewport,
         size,
-        "#6aa9e9",
+        DRAFT_COLOR,
         false,
         false,
         textHeight,
@@ -600,7 +709,7 @@ function drawDraft(
     const p = project(point);
     ctx.beginPath();
     ctx.rect(p.x - 4, p.y - 4, 8, 8);
-    ctx.fillStyle = "#202327";
+    ctx.fillStyle = VIEWPORT_BG;
     ctx.fill();
     ctx.stroke();
   }
@@ -616,8 +725,8 @@ function drawSnapMarker(
   if (!snap || snap.kind === "none") return;
   const p = worldToScreen(snap.point, viewport, size);
   ctx.save();
-  ctx.strokeStyle = "#d6b25e";
-  ctx.fillStyle = "rgba(214, 178, 94, 0.14)";
+  ctx.strokeStyle = SNAP_COLOR;
+  ctx.fillStyle = "rgba(99, 212, 127, 0.16)";
   ctx.lineWidth = 1.5;
   const r = 7;
   ctx.beginPath();
@@ -671,6 +780,15 @@ export function Canvas2D() {
   let blurListener: (() => void) | undefined;
   let rafId = 0;
   let spacePressed = false;
+  let baseSceneCache: {
+    canvas: HTMLCanvasElement;
+    document: CadDocument;
+    viewport: Viewport;
+    width: number;
+    height: number;
+    dpr: number;
+    exclusionKey: string;
+  } | null = null;
 
   const [drag, setDrag] = createSignal<DragState | null>(null);
   const [hoverId, setHoverId] = createSignal<string | null>(null);
@@ -689,28 +807,13 @@ export function Canvas2D() {
   function entityAt(world: Point): string | null {
     const tolerance = 9 / Math.max(cad.viewport().scale, 0.0001);
     const document = cad.doc();
-    const layerMap = layerMapOf(document);
-    const textHeight = textHeightOf(document);
-    const viewport = cad.viewport();
-    const size = cad.canvasSize();
-    const topLeft = screenToWorld({ x: 0, y: 0 }, viewport, size);
-    const bottomRight = screenToWorld({ x: size.width, y: size.height }, viewport, size);
-    const pad = tolerance * 2;
-    const viewBounds: Bounds = {
-      minX: Math.min(topLeft.x, bottomRight.x) - pad,
-      maxX: Math.max(topLeft.x, bottomRight.x) + pad,
-      minY: Math.min(topLeft.y, bottomRight.y) - pad,
-      maxY: Math.max(topLeft.y, bottomRight.y) + pad,
-    };
-    for (let i = document.entities.length - 1; i >= 0; i--) {
-      const entity = document.entities[i];
-      const layer = layerMap.get(entity.layerId);
-      if (!layer?.visible) continue;
-      const bounds = entityBoundsWithHeight(entity, textHeight);
-      if (bounds && !boundsIntersect(bounds, viewBounds)) continue;
-      if (hitTestEntityWithHeight(entity, world, tolerance, textHeight)) return entity.id;
-    }
-    return null;
+    return nearestEntity(
+      document,
+      world,
+      tolerance,
+      hitTestEntityWithHeight,
+      textHeightOf(document),
+    );
   }
 
   function gripAt(world: Point): { entityId: string; handleIndex: number } | null {
@@ -749,14 +852,6 @@ export function Canvas2D() {
     const selected = new Set(cad.selectedIds());
     const currentDrag = drag();
     const textHeight = textHeightOf(document);
-
-    ctx.fillStyle = "#181a1d";
-    ctx.fillRect(0, 0, size.width, size.height);
-
-    if (document.settings.gridEnabled) {
-      drawGrid(ctx, viewport, size, document.settings.gridSpacing);
-    }
-
     const layerMap = layerMapOf(document);
     const moveDrag = currentDrag?.kind === "move" ? currentDrag : null;
     const moveOffset = moveDrag
@@ -765,20 +860,51 @@ export function Canvas2D() {
           y: moveDrag.currentWorld.y - moveDrag.startWorld.y,
         }
       : { x: 0, y: 0 };
-
-    const topLeft = screenToWorld({ x: 0, y: 0 }, viewport, size);
-    const bottomRight = screenToWorld({ x: size.width, y: size.height }, viewport, size);
-    const pad = 48 / Math.max(viewport.scale, 0.0001);
-    const viewBounds: Bounds = {
-      minX: Math.min(topLeft.x, bottomRight.x) - pad,
-      maxX: Math.max(topLeft.x, bottomRight.x) + pad,
-      minY: Math.min(topLeft.y, bottomRight.y) - pad,
-      maxY: Math.max(topLeft.y, bottomRight.y) + pad,
-    };
-
     const gripDrag = currentDrag?.kind === "grip" ? currentDrag : null;
     const gripPreview = gripDrag?.moved ? gripDrag.preview : null;
 
+    // Entities currently being transformed are omitted from the cached base
+    // scene so their original positions do not remain as ghost geometry.
+    const excluded = new Set<string>();
+    if (moveDrag?.moved) {
+      for (const id of moveDrag.ids) excluded.add(id);
+    }
+    if (gripDrag?.moved) excluded.add(gripDrag.entityId);
+    const exclusionKey = [...excluded].sort().join("|");
+
+    if (
+      !baseSceneCache ||
+      baseSceneCache.document !== document ||
+      baseSceneCache.viewport !== viewport ||
+      baseSceneCache.width !== size.width ||
+      baseSceneCache.height !== size.height ||
+      baseSceneCache.dpr !== dpr ||
+      baseSceneCache.exclusionKey !== exclusionKey
+    ) {
+      const base = baseSceneCache?.canvas ?? window.document.createElement("canvas");
+      base.width = Math.max(1, Math.round(size.width * dpr));
+      base.height = Math.max(1, Math.round(size.height * dpr));
+      const baseCtx = base.getContext("2d");
+      if (baseCtx) {
+        baseCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        drawBaseScene(baseCtx, document, viewport, size, textHeight, excluded);
+      }
+      baseSceneCache = {
+        canvas: base,
+        document,
+        viewport,
+        width: size.width,
+        height: size.height,
+        dpr,
+        exclusionKey,
+      };
+    }
+
+    ctx.drawImage(baseSceneCache.canvas, 0, 0, size.width, size.height);
+
+    const viewBounds = visibleWorldBounds(viewport, size);
+
+    // Interactive overlay: selection/hover highlights, drag offsets and grips.
     for (const entity of document.entities) {
       const layer = layerMap.get(entity.layerId);
       if (!layer?.visible) continue;
@@ -786,6 +912,8 @@ export function Canvas2D() {
       const isSelected = selected.has(entity.id);
       const isHovered = hoverId() === entity.id;
       const isMoving = Boolean(moveDrag?.moved && moveDrag.ids.includes(entity.id));
+      if (!isSelected && !isHovered && !isMoving) continue;
+
       const offset = isMoving ? moveOffset : { x: 0, y: 0 };
       const bounds = entityBoundsWithHeight(entity, textHeight);
       if (bounds && !boundsIntersect(offsetBounds(bounds, offset), viewBounds)) continue;
@@ -822,24 +950,23 @@ export function Canvas2D() {
 
     drawDraft(ctx, viewport, size);
     drawSnapMarker(ctx, viewport, size);
+    drawUcsIcon(ctx, size);
 
     if (pointerInside() && cad.cursorWorld() && currentDrag?.kind !== "pan") {
       const cursor = worldToScreen(cad.cursorWorld()!, viewport, size);
       ctx.save();
-      ctx.strokeStyle = "rgba(210, 220, 230, 0.24)";
+      // AutoCAD-style full-width crosshair with a small center pickbox.
+      ctx.strokeStyle = CROSSHAIR_COLOR;
       ctx.lineWidth = 1;
-      ctx.setLineDash([3, 7]);
       ctx.beginPath();
-      ctx.moveTo(0, cursor.y);
-      ctx.lineTo(size.width, cursor.y);
-      ctx.moveTo(cursor.x, 0);
-      ctx.lineTo(cursor.x, size.height);
+      ctx.moveTo(0, Math.round(cursor.y) + 0.5);
+      ctx.lineTo(size.width, Math.round(cursor.y) + 0.5);
+      ctx.moveTo(Math.round(cursor.x) + 0.5, 0);
+      ctx.lineTo(Math.round(cursor.x) + 0.5, size.height);
       ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.strokeStyle = "rgba(210, 220, 230, 0.55)";
-      ctx.beginPath();
-      ctx.arc(cursor.x, cursor.y, 9, 0, TAU);
-      ctx.stroke();
+      ctx.strokeStyle = "rgba(245, 249, 252, 0.82)";
+      ctx.lineWidth = 1.1;
+      ctx.strokeRect(Math.round(cursor.x) - 5.5, Math.round(cursor.y) - 5.5, 11, 11);
       ctx.restore();
     }
 
@@ -852,9 +979,9 @@ export function Canvas2D() {
       const h = Math.abs(b.y - a.y);
       const windowMode = b.x >= a.x;
       ctx.save();
-      ctx.fillStyle = windowMode ? "rgba(90, 169, 255, 0.10)" : "rgba(127, 191, 142, 0.10)";
-      ctx.strokeStyle = windowMode ? "rgba(125, 184, 255, 0.85)" : "rgba(127, 191, 142, 0.85)";
-      ctx.lineWidth = 1.2;
+      ctx.fillStyle = windowMode ? "rgba(79, 168, 255, 0.12)" : "rgba(99, 212, 127, 0.10)";
+      ctx.strokeStyle = windowMode ? "rgba(116, 188, 255, 0.95)" : "rgba(111, 220, 143, 0.95)";
+      ctx.lineWidth = 1.1;
       ctx.setLineDash(windowMode ? [] : [6, 4]);
       ctx.fillRect(x, y, w, h);
       ctx.strokeRect(x + 0.5, y + 0.5, w, h);
@@ -1169,30 +1296,26 @@ export function Canvas2D() {
         onContextMenu={(event) => event.preventDefault()}
       />
 
-      <Show when={cad.doc().entities.length === 0}>
-        <div class="canvas-empty-hint">
-          <span>Empty drawing — type a command and press Enter</span>
-          <kbd>L</kbd> line
-          <kbd>PL</kbd> polyline
-          <kbd>C</kbd> circle
-          <kbd>D</kbd> dimension
-        </div>
-      </Show>
-
-      <div class="canvas-nav" aria-label="View navigation">
-        <button class="icon-button" type="button" title="Zoom in" onClick={() => cad.zoomIn()}>
-          <Icon name="zoomIn" size={17} />
-        </button>
-        <button class="icon-button" type="button" title="Zoom out" onClick={() => cad.zoomOut()}>
-          <Icon name="zoomOut" size={17} />
-        </button>
-        <button class="icon-button" type="button" title="Zoom to extents" onClick={() => cad.zoomFit()}>
-          <Icon name="fit" size={17} />
-        </button>
+      <div class="viewport-controls" aria-hidden="true">
+        <span class="viewport-control">[-]</span>
+        <span class="viewport-control">Top</span>
+        <span class="viewport-control">2D Wireframe</span>
       </div>
 
-      <div class="canvas-scale-pill">
-        {cad.activeTool().toUpperCase()} / {Math.round(cad.viewport().scale * 100)}%
+      <div class="viewcube" aria-hidden="true">
+        <span class="viewcube-face">TOP</span>
+      </div>
+
+      <div class="canvas-nav" aria-label="View navigation">
+        <button class="icon-button" type="button" title="Zoom in" aria-label="Zoom in" onClick={() => cad.zoomIn()}>
+          <Icon name="zoomIn" size={16} />
+        </button>
+        <button class="icon-button" type="button" title="Zoom out" aria-label="Zoom out" onClick={() => cad.zoomOut()}>
+          <Icon name="zoomOut" size={16} />
+        </button>
+        <button class="icon-button" type="button" title="Zoom to extents" aria-label="Zoom to extents" onClick={() => cad.zoomFit()}>
+          <Icon name="fit" size={16} />
+        </button>
       </div>
     </div>
   );

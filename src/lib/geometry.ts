@@ -296,9 +296,28 @@ export function entityPathPoints(
   }
 }
 
+const entityBoundsCache = new WeakMap<
+  Entity,
+  { textHeight: number; bounds: Bounds | null }
+>();
+
 export function entityBounds(
   entity: Entity,
   textHeight = DEFAULT_TEXT_HEIGHT,
+): Bounds | null {
+  const height = Number.isFinite(textHeight) && textHeight > 0
+    ? textHeight
+    : DEFAULT_TEXT_HEIGHT;
+  const cached = entityBoundsCache.get(entity);
+  if (cached && cached.textHeight === height) return cached.bounds;
+  const bounds = computeEntityBounds(entity, height);
+  entityBoundsCache.set(entity, { textHeight: height, bounds });
+  return bounds;
+}
+
+function computeEntityBounds(
+  entity: Entity,
+  textHeight: number,
 ): Bounds | null {
   if (entity.type === "dimension") {
     const dim = dimensionGeometry(entity, textHeight);
