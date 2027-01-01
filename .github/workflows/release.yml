@@ -225,6 +225,11 @@ jobs:
                 if (/\.app$/i.test(entry.name)) addApp(full);
                 else walk(full);
               } else if (entry.isFile() && FILE_EXTENSIONS.has(extname(entry.name).toLowerCase())) {
+                const lowerName = entry.name.toLowerCase();
+                // Tauri downloads linuxdeploy*.AppImage helpers into this tree;
+                // never ship build tools, only the product's own AppImage.
+                if (lowerName.startsWith('linuxdeploy')) continue;
+                if (extname(entry.name).toLowerCase() === '.appimage' && !/^opencad/i.test(entry.name)) continue;
                 addFile(full);
               }
             }
